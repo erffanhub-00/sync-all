@@ -1,0 +1,5 @@
+# pull-all repos - one path per line. Lines starting with # are ignored.
+# The tool also auto-discovers git repos in the top level of this drive,
+# so you only need to list repos that live somewhere else.
+# Example:
+# D:\projects\my-repo

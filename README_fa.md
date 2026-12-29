@@ -58,6 +58,10 @@ go build -o sync-all.exe .
 - `--report` — فقط گزارش اسکن رو چاپ کن و خارج شو، هیچ تغییری نده
 - `--version`
 
+## ابزارهای قدیمی
+
+اسکریپت‌های اصلی `pull-all` و `clone-new` کامل زیر [`legacy/`](legacy/) هستن؛ sync-all جای هر دو رو گرفته.
+
 ## لایسنس
 
 MIT — ببین [LICENSE](LICENSE).

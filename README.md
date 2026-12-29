@@ -58,6 +58,10 @@ Your stored GitHub sign-in is read through git's own credential helper, kept in 
 - `--report` — print the scan report and exit, change nothing
 - `--version`
 
+## Legacy tools
+
+The original `pull-all` and `clone-new` scripts live complete under [`legacy/`](legacy/); sync-all supersedes both.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
