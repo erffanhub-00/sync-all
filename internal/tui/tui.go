@@ -175,9 +175,28 @@ func (m Model) menu() []menuItem {
 	}
 }
 
-// mouse: click a menu button to select it, click it again to open;
+// mouse: wheel scrolls the report (menu) or moves the selection (plan);
+// click a menu button to select it, click it again to open;
 // click a plan row to select it (and tick/untick when already selected).
 func (m Model) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if msg.Action == tea.MouseActionPress &&
+		(msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown) {
+		delta := 3
+		if msg.Button == tea.MouseButtonWheelUp {
+			delta = -3
+		}
+		switch m.state {
+		case stMenu:
+			m.scroll = max(0, m.scroll+delta)
+		case stPlan, stPullOne:
+			step := 1
+			if delta < 0 {
+				step = -1
+			}
+			m.planIdx = min(max(0, m.planIdx+step), max(0, len(m.plan)-1))
+		}
+		return m, nil
+	}
 	if msg.Action != tea.MouseActionPress || msg.Button != tea.MouseButtonLeft {
 		return m, nil
 	}

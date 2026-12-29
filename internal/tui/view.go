@@ -357,7 +357,7 @@ func (m Model) menuFooter() string {
 	}
 	return footer(m.width,
 		keyChip("↑↓", "choose"), keyChip("1-6", "jump"), keyChip("Enter", "open"),
-		keyChip("r", "rescan"), keyChip("PgDn", "scroll"), keyChip("q", "quit"))
+		keyChip("r", "rescan"), keyChip("wheel/PgDn", "scroll"), keyChip("q", "quit"))
 }
 
 func (m Model) menuView() string {

@@ -86,3 +86,16 @@ func TestNumberKeyAndMouseMenu(t *testing.T) {
 		t.Fatalf("second click should open plan, state=%v", nm.(Model).state)
 	}
 }
+
+func TestMouseWheelScrollsReport(t *testing.T) {
+	m := fakeModel(120, 40)
+	nm, _ := m.mouse(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown})
+	m = nm.(Model)
+	if m.scroll != 3 {
+		t.Fatalf("wheel down should scroll report by 3, scroll=%d", m.scroll)
+	}
+	nm, _ = m.mouse(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelUp})
+	if nm.(Model).scroll != 0 {
+		t.Fatalf("wheel up should scroll back to 0, scroll=%d", nm.(Model).scroll)
+	}
+}
