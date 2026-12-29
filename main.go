@@ -64,7 +64,7 @@ func main() {
 		return
 	}
 
-	program := tea.NewProgram(tui.New(cfg, scanner, engine), tea.WithAltScreen())
+	program := tea.NewProgram(tui.New(cfg, scanner, engine), tea.WithAltScreen(), tea.WithMouseCellMotion())
 	if _, err := program.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "sync-all:", err)
 		os.Exit(1)

@@ -9,13 +9,13 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 
 	"github.com/erffanhub-00/sync-all/internal/core"
 )
 
 // wrapLine word-wraps one plain-text line to width, keeping its leading
-// indent on continuation lines so nothing is cut off at the right edge.
+// indent on continuation lines and preserving column padding, so
+// nothing is cut off at the right edge.
 func wrapLine(line string, width int) []string {
 	if width < 20 {
 		width = 20
@@ -24,20 +24,35 @@ func wrapLine(line string, width int) []string {
 		return []string{line}
 	}
 	indent := line[:len(line)-len(strings.TrimLeft(line, " "))]
-	words := strings.Fields(line)
+	// Tokens are words plus their trailing spaces, so aligned columns
+	// survive wrapping.
+	var tokens []string
+	rest := strings.TrimLeft(line, " ")
+	for rest != "" {
+		i := strings.Index(rest, " ")
+		if i < 0 {
+			tokens = append(tokens, rest)
+			break
+		}
+		j := i
+		for j < len(rest) && rest[j] == ' ' {
+			j++
+		}
+		tokens = append(tokens, rest[:j])
+		rest = rest[j:]
+	}
 	var out []string
 	cur := indent
-	for _, w := range words {
-		if cur != indent && len([]rune(cur))+1+len([]rune(w)) > width {
-			out = append(out, cur)
-			cur = indent + "  " + w
-		} else if cur == indent {
-			cur += w
+	for _, tok := range tokens {
+		word := strings.TrimRight(tok, " ")
+		if cur != indent && len([]rune(cur))+len([]rune(word)) > width {
+			out = append(out, strings.TrimRight(cur, " "))
+			cur = indent + "  " + tok
 		} else {
-			cur += " " + w
+			cur += tok
 		}
 	}
-	return append(out, cur)
+	return append(out, strings.TrimRight(cur, " "))
 }
 
 func wrapLines(lines []string, width int) []string {
@@ -77,29 +92,30 @@ type execDoneMsg struct{ results []core.Result }
 type tickMsg struct{}
 
 type Model struct {
-	cfg       *core.Config
-	scanner   *core.Scanner
-	engine    *core.Engine
-	ctx       context.Context
-	cancel    context.CancelFunc
-	state     state
-	report    *core.Report
-	scanErr   error
-	menuIdx   int
-	scroll    int
-	planTitle string
-	plan      []planRow
-	planIdx   int
-	results   []core.Result
-	remaining int
-	resCh     chan core.Result
-	execDone  chan []core.Result
-	execStop  context.CancelFunc
-	input     string
-	msg       string
-	frame     int
-	width     int
-	height    int
+	cfg         *core.Config
+	scanner     *core.Scanner
+	engine      *core.Engine
+	ctx         context.Context
+	cancel      context.CancelFunc
+	state       state
+	report      *core.Report
+	scanErr     error
+	menuIdx     int
+	scroll      int
+	planTitle   string
+	plan        []planRow
+	planIdx     int
+	planRowTops []int
+	results     []core.Result
+	remaining   int
+	resCh       chan core.Result
+	execDone    chan []core.Result
+	execStop    context.CancelFunc
+	input       string
+	msg         string
+	frame       int
+	width       int
+	height      int
 }
 
 func New(cfg *core.Config, scanner *core.Scanner, engine *core.Engine) Model {
@@ -126,15 +142,9 @@ func (m Model) scanCmd() tea.Cmd {
 	}
 }
 
-var (
-	titleStyle = lipgloss.NewStyle().Bold(true)
-	selStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("2"))
-	dimStyle   = lipgloss.NewStyle().Faint(true)
-	errStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
-)
-
 type menuItem struct {
-	label   string
+	title   string
+	desc    string
 	enabled bool
 	note    string
 }
@@ -156,13 +166,44 @@ func (m Model) menu() []menuItem {
 		note = "Unavailable: your GitHub sign-in could not be verified. See the warning at the top of the report, fix it, then press r to scan again. Nothing was changed."
 	}
 	return []menuItem{
-		{fmt.Sprintf("Sync all        download %d missing + update %d ready", clones, readyAll), gh && clones+readyAll > 0, note},
-		{fmt.Sprintf("Clone missing   download %d repo(s) from GitHub", clones), gh && clones > 0, note},
-		{fmt.Sprintf("Pull all        update %d ready repo(s)", readyAll), gh && readyAll > 0, note},
-		{"Pull one        update a single repo you pick", gh, note},
-		{"Change folder   currently " + m.cfg.Workspace, true, ""},
-		{"Quit            close sync-all", true, ""},
+		{"Sync all", fmt.Sprintf("download %d missing + update %d ready", clones, readyAll), gh && clones+readyAll > 0, note},
+		{"Clone missing", fmt.Sprintf("download %d repo(s) from GitHub", clones), gh && clones > 0, note},
+		{"Pull all", fmt.Sprintf("update %d ready repo(s)", readyAll), gh && readyAll > 0, note},
+		{"Pull one", "update a single repo you pick", gh, note},
+		{"Change folder", "currently " + m.cfg.Workspace, true, ""},
+		{"Quit", "close sync-all", true, ""},
 	}
+}
+
+// mouse: click a menu button to select it, click it again to open;
+// click a plan row to select it (and tick/untick when already selected).
+func (m Model) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if msg.Action != tea.MouseActionPress || msg.Button != tea.MouseButtonLeft {
+		return m, nil
+	}
+	switch m.state {
+	case stMenu:
+		_, _, menuTop := m.menuLayout()
+		row := msg.Y - menuTop - 2 // panel border + title line
+		if row >= 0 && row < len(m.menu()) {
+			if row == m.menuIdx {
+				return m.chooseMenu(m.menu()[row])
+			}
+			m.menuIdx = row
+		}
+	case stPlan, stPullOne:
+		for i, top := range m.planRowTops {
+			if top > 0 && msg.Y >= top && (i+1 >= len(m.planRowTops) || m.planRowTops[i+1] == 0 || msg.Y < m.planRowTops[i+1]) {
+				if i == m.planIdx && m.state == stPlan && m.plan[i].selectable {
+					m.plan[i].selected = !m.plan[i].selected
+				} else {
+					m.planIdx = i
+				}
+				break
+			}
+		}
+	}
+	return m, nil
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -191,6 +232,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case execDoneMsg:
 		m.state = stResults
 		return m, nil
+	case tea.MouseMsg:
+		return m.mouse(msg)
 	case tea.KeyMsg:
 		return m.key(msg)
 	}
@@ -244,6 +287,9 @@ func (m Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "r":
 			m.state = stScanning
 			return m, tea.Batch(m.scanCmd(), tickCmd())
+		case "1", "2", "3", "4", "5", "6":
+			m.menuIdx = int(k[0] - '1')
+			return m.chooseMenu(menu[m.menuIdx])
 		case "enter":
 			return m.chooseMenu(menu[m.menuIdx])
 		}
@@ -454,166 +500,6 @@ func (m Model) execute() (tea.Model, tea.Cmd) {
 	}()
 	m.state = stExecuting
 	return m, tea.Batch(m.waitResult(), tickCmd())
-}
-
-func (m Model) View() string {
-	switch m.state {
-	case stScanning:
-		return titleStyle.Render("sync-all") + "\n\n" +
-			m.spinner() + " Checking your projects — please wait…\n\n" +
-			"Projects folder: " + m.cfg.Workspace + "\n\n" +
-			"Right now sync-all is:\n" +
-			"  1. Looking at the project folders on this computer\n" +
-			"  2. Asking GitHub which repositories your account owns\n" +
-			"  3. Checking each project for new commits, unsaved local work and problems\n\n" +
-			"This is only a check: nothing is downloaded, updated or changed\n" +
-			"until you see the report and confirm a plan yourself.\n\n" +
-			dimStyle.Render("q quit")
-	case stChangeFolder:
-		return titleStyle.Render("Change projects folder") + "\n\n" +
-			"Type the folder that contains your project folders,\n" +
-			"for example E:\\projects — then press Enter to save it and scan again.\n\n" +
-			"Folder: " + m.input + "▌\n\n" +
-			errLine(m.msg) +
-			dimStyle.Render("Enter save + scan again · Esc back without changing")
-	case stPlan, stPullOne:
-		return m.planView()
-	case stExecuting, stResults:
-		return m.resultsView()
-	default:
-		return m.menuView()
-	}
-}
-
-func errLine(msg string) string {
-	if msg == "" {
-		return ""
-	}
-	return errStyle.Render(msg) + "\n\n"
-}
-
-func (m Model) menuView() string {
-	var b strings.Builder
-	if m.scanErr != nil {
-		b.WriteString(errStyle.Render("The check could not finish, so there is no report. Nothing was changed.") + "\n")
-		b.WriteString("Reason: " + m.scanErr.Error() + "\n")
-		b.WriteString("What to do: fix the reason above if you can, then press r to scan again, or q to quit.\n\n")
-	} else if m.report != nil {
-		lines := wrapLines(strings.Split(strings.TrimRight(core.RenderReport(m.report), "\n"), "\n"), m.width-1)
-		menu := m.menu()
-		avail := max(5, m.height-len(menu)-6)
-		start := min(m.scroll, max(0, len(lines)-avail))
-		end := min(len(lines), start+avail)
-		b.WriteString(strings.Join(lines[start:end], "\n"))
-		if end < len(lines) {
-			b.WriteString(dimStyle.Render(fmt.Sprintf("\n… %d more lines below — press PgDn to see them", len(lines)-end)))
-		}
-		b.WriteString("\n\n")
-	}
-	for i, item := range m.menu() {
-		cursor := "  "
-		label := item.label
-		if i == m.menuIdx {
-			cursor = "❯ "
-			label = selStyle.Render(label)
-		} else if !item.enabled {
-			label = dimStyle.Render(label)
-		}
-		b.WriteString(cursor + label + "\n")
-	}
-	if m.msg != "" {
-		b.WriteString("\n" + errStyle.Render(m.msg))
-	}
-	b.WriteString("\n" + dimStyle.Render("↑/↓ choose · Enter open · r scan again · PgUp/PgDn scroll report · q quit"))
-	return b.String()
-}
-
-func (m Model) planView() string {
-	var b strings.Builder
-	b.WriteString(titleStyle.Render(m.planTitle) + "\n")
-	if m.state == stPullOne {
-		b.WriteString(dimStyle.Render("Only repos that are safe to update can be picked. The rest say why not.") + "\n")
-		b.WriteString(dimStyle.Render("Picking one only shows its confirmation — nothing runs yet.") + "\n\n")
-	} else {
-		selected := 0
-		for _, row := range m.plan {
-			if row.selectable && row.selected {
-				selected++
-			}
-		}
-		b.WriteString(dimStyle.Render(fmt.Sprintf("%d item(s) ticked [x] will run. Unticked [ ] and locked [-] items will not be touched.", selected)) + "\n")
-		b.WriteString(dimStyle.Render("Nothing runs until you press Enter here. Esc goes back and changes nothing.") + "\n\n")
-	}
-	avail := max(5, m.height-8)
-	start := 0
-	if m.planIdx >= avail {
-		start = m.planIdx - avail + 1
-	}
-	end := min(len(m.plan), start+avail)
-	for i := start; i < end; i++ {
-		row := m.plan[i]
-		cursor := "  "
-		if i == m.planIdx {
-			cursor = "❯ "
-		}
-		box := "[-]"
-		if row.selectable {
-			if row.selected {
-				box = "[x]"
-			} else {
-				box = "[ ]"
-			}
-		}
-		line := fmt.Sprintf("%s%s %-9s %-24s %s", cursor, box, actionLabel(row.action), row.entry.Name(), row.note)
-		line = strings.Join(wrapLine(line, m.width-1), "\n")
-		if i == m.planIdx {
-			line = selStyle.Render(line)
-		} else if !row.selectable {
-			line = dimStyle.Render(line)
-		}
-		b.WriteString(line + "\n")
-	}
-	if m.msg != "" {
-		b.WriteString("\n" + errStyle.Render(m.msg))
-	}
-	help := "↑/↓ choose · Space tick/untick · a tick all · Enter CONFIRM and run ticked items · Esc back, change nothing"
-	if m.state == stPullOne {
-		help = "↑/↓ choose · Enter pick this repo · Esc back, change nothing"
-	}
-	b.WriteString("\n" + dimStyle.Render(help))
-	return b.String()
-}
-
-func (m Model) resultsView() string {
-	var b strings.Builder
-	if m.state == stExecuting {
-		b.WriteString(titleStyle.Render(m.spinner()+" Working — please wait…") + "\n\n")
-	} else {
-		b.WriteString(titleStyle.Render("Finished — here is what happened") + "\n\n")
-	}
-	ok, failed := 0, 0
-	for _, r := range m.results {
-		mark := "✓"
-		if r.OK {
-			ok++
-		} else {
-			mark = "✗"
-			failed++
-		}
-		line := fmt.Sprintf("%s %-9s %-24s %s", mark, actionLabel(r.Action), r.Name, r.Detail)
-		b.WriteString(strings.Join(wrapLine(line, m.width-1), "\n") + "\n")
-	}
-	if m.state == stExecuting {
-		fmt.Fprintf(&b, "\n%d item(s) still to finish…\n", m.remaining)
-		b.WriteString(dimStyle.Render("Esc stop safely: nothing new starts, the running item is stopped, then the real state is rescanned"))
-	} else {
-		fmt.Fprintf(&b, "\n%d succeeded · %d did not finish (see the reason on each line above)\n", ok, failed)
-		b.WriteString(dimStyle.Render("Enter scan again to see the fresh state · q quit"))
-	}
-	if m.msg != "" {
-		b.WriteString("\n" + errStyle.Render(m.msg))
-	}
-	return b.String()
 }
 
 // actionLabel shows plan/result actions in plain words.
