@@ -167,6 +167,17 @@ func ProductionGitHubSource(git *gitx.Runner) func(ctx context.Context) (string,
 	}
 }
 
+// isSystemFolder reports Windows system folders that live on every drive
+// root and must never be reported as blocked project folders.
+func isSystemFolder(name string) bool {
+	switch strings.ToLower(name) {
+	case "$recycle.bin", "system volume information", "recycler",
+		"recovery", "$winreagent", "config.msi", "msocache":
+		return true
+	}
+	return false
+}
+
 func listFolders(workspace string) (folders, leftovers []string, err error) {
 	entries, err := os.ReadDir(workspace)
 	if err != nil {
@@ -174,6 +185,9 @@ func listFolders(workspace string) (folders, leftovers []string, err error) {
 	}
 	for _, e := range entries {
 		name := e.Name()
+		if isSystemFolder(name) {
+			continue // Windows system folders are not project folders
+		}
 		if strings.HasPrefix(name, ".sync-all-tmp-") {
 			leftovers = append(leftovers, name)
 			continue
