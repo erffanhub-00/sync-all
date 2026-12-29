@@ -58,6 +58,11 @@ Your stored GitHub sign-in is read through git's own credential helper, kept in 
 - `--report` — print the scan report and exit, change nothing
 - `--version`
 
+## Repository layout
+
+- `main.go`, `internal/` — the sync-all terminal app (Go + Bubbletea)
+- `legacy/pull-all/`, `legacy/clone-new/` — the original double-click scripts, kept complete; sync-all replaces both
+
 ## Legacy tools
 
 The original `pull-all` and `clone-new` scripts live complete under [`legacy/`](legacy/); sync-all supersedes both.

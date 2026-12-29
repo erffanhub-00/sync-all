@@ -58,6 +58,11 @@ go build -o sync-all.exe .
 - `--report` — فقط گزارش اسکن رو چاپ کن و خارج شو، هیچ تغییری نده
 - `--version`
 
+## ساختار ریپو
+
+- `main.go` و `internal/` — خود برنامه sync-all (Go + Bubbletea)
+- `legacy/pull-all/` و `legacy/clone-new/` — اسکریپت‌های قدیمی دابل‌کلیک، کامل نگه داشته شدن؛ sync-all جای هر دو رو گرفته
+
 ## ابزارهای قدیمی
 
 اسکریپت‌های اصلی `pull-all` و `clone-new` کامل زیر [`legacy/`](legacy/) هستن؛ sync-all جای هر دو رو گرفته.
