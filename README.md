@@ -16,7 +16,7 @@ Made for anyone who keeps all their projects in one folder or drive and wants th
 
 ## Install
 
-Download `sync-all.exe` from Releases, or build it yourself:
+Download `sync-all.exe` (Windows) or `sync-all-linux-amd64` (Linux) from [Releases](https://github.com/erffanhub-00/sync-all/releases), or build it yourself:
 
 ```powershell
 git clone https://github.com/erffanhub-00/sync-all.git
@@ -28,10 +28,10 @@ Put the exe anywhere; on first run it suggests its own folder as the projects fo
 
 ## How it works
 
-1. Run `sync-all.exe`. It checks first — changing nothing — and shows a full report before you choose anything: ready to update, on GitHub but not on this computer yet (exact names), needs your attention with the reason and what to do, only-on-this-computer repos, and already-up-to-date ones. Unsaved local work is always reported in plain words.
-2. Pick from the menu: **Sync all**, **Clone missing**, **Pull all**, **Pull one**, **Change folder**, **Quit**. Arrow keys move, Enter selects.
-3. Every action shows its exact plan first. Toggle items with Space; blocked repos are shown with their reason and cannot be selected. Nothing runs until you confirm.
-4. After running, you get a per-repo result with before/after commit SHAs, then a fresh rescan.
+1. Run `sync-all.exe`. A scanning panel explains each step while it checks — changing nothing — then a windowed, colored report shows the full picture before you choose anything: a header with your folder, GitHub account and summary counts, then panels for **Ready to update**, **On GitHub but not on this computer yet** (exact names), **Needs your attention** with the reason and what to do, **Only on this computer**, and **Already up to date**. Unsaved local work is always reported in plain words. Scroll the report with the mouse wheel or PgUp/PgDn.
+2. Pick from the button menu: **Sync all**, **Clone missing**, **Pull all**, **Pull one**, **Change folder**, **Quit**. Arrow keys or number keys `1`–`6` move, Enter opens, or click a button with the mouse (click again to open). Unavailable actions are dimmed and say why.
+3. Every action shows its exact plan first. Toggle items with Space or a mouse click; locked repos are shown with their reason and cannot be selected. Nothing runs until you confirm with Enter; Esc goes back and changes nothing.
+4. After running, you get a per-repo result with before/after commit SHAs, then a fresh rescan so you see the real state.
 
 ## Safe by design
 
