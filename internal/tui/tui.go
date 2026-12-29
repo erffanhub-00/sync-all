@@ -14,6 +14,40 @@ import (
 	"github.com/erffanhub-00/sync-all/internal/core"
 )
 
+// wrapLine word-wraps one plain-text line to width, keeping its leading
+// indent on continuation lines so nothing is cut off at the right edge.
+func wrapLine(line string, width int) []string {
+	if width < 20 {
+		width = 20
+	}
+	if len([]rune(line)) <= width {
+		return []string{line}
+	}
+	indent := line[:len(line)-len(strings.TrimLeft(line, " "))]
+	words := strings.Fields(line)
+	var out []string
+	cur := indent
+	for _, w := range words {
+		if cur != indent && len([]rune(cur))+1+len([]rune(w)) > width {
+			out = append(out, cur)
+			cur = indent + "  " + w
+		} else if cur == indent {
+			cur += w
+		} else {
+			cur += " " + w
+		}
+	}
+	return append(out, cur)
+}
+
+func wrapLines(lines []string, width int) []string {
+	var out []string
+	for _, l := range lines {
+		out = append(out, wrapLine(l, width)...)
+	}
+	return out
+}
+
 type state int
 
 const (
@@ -465,7 +499,7 @@ func (m Model) menuView() string {
 		b.WriteString("Reason: " + m.scanErr.Error() + "\n")
 		b.WriteString("What to do: fix the reason above if you can, then press r to scan again, or q to quit.\n\n")
 	} else if m.report != nil {
-		lines := strings.Split(strings.TrimRight(core.RenderReport(m.report), "\n"), "\n")
+		lines := wrapLines(strings.Split(strings.TrimRight(core.RenderReport(m.report), "\n"), "\n"), m.width-1)
 		menu := m.menu()
 		avail := max(5, m.height-len(menu)-6)
 		start := min(m.scroll, max(0, len(lines)-avail))
@@ -531,6 +565,7 @@ func (m Model) planView() string {
 			}
 		}
 		line := fmt.Sprintf("%s%s %-9s %-24s %s", cursor, box, actionLabel(row.action), row.entry.Name(), row.note)
+		line = strings.Join(wrapLine(line, m.width-1), "\n")
 		if i == m.planIdx {
 			line = selStyle.Render(line)
 		} else if !row.selectable {
@@ -565,7 +600,8 @@ func (m Model) resultsView() string {
 			mark = "✗"
 			failed++
 		}
-		fmt.Fprintf(&b, "%s %-9s %-24s %s\n", mark, actionLabel(r.Action), r.Name, r.Detail)
+		line := fmt.Sprintf("%s %-9s %-24s %s", mark, actionLabel(r.Action), r.Name, r.Detail)
+		b.WriteString(strings.Join(wrapLine(line, m.width-1), "\n") + "\n")
 	}
 	if m.state == stExecuting {
 		fmt.Fprintf(&b, "\n%d item(s) still to finish…\n", m.remaining)
