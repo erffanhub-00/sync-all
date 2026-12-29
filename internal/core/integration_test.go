@@ -257,7 +257,7 @@ func TestScanStates(t *testing.T) {
 		reason string
 	}{
 		"dirty":       {StatusBlocked, "unsaved local work here: 1 changed file(s) not committed yet; 1 new file(s) git does not track yet"},
-		"ahead":       {StatusBlocked, "not uploaded to GitHub yet"},
+		"ahead":       {StatusReadyPush, ""},
 		"diverged":    {StatusBlocked, "both moved on separately (1 commit(s) only here, 1 only on GitHub)"},
 		"detached":    {StatusBlocked, "not on any branch"},
 		"noupstream":  {StatusBlocked, "not linked to a branch on GitHub"},
@@ -286,6 +286,9 @@ func TestScanStates(t *testing.T) {
 	}
 	// Report must name exact repos and never leak a credential.
 	text := RenderReport(rep)
+	if !strings.Contains(text, "Ready to push") {
+		t.Errorf("report missing Ready to push section:\n%s", text)
+	}
 	for _, name := range []string{"missing", "dirty", "plainfolder"} {
 		if !strings.Contains(text, name) {
 			t.Errorf("report missing %s", name)

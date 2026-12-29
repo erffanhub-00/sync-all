@@ -17,20 +17,23 @@ import (
 const (
 	pullTimeout  = 10 * time.Minute
 	pullStall    = 90 * time.Second
+	pushTimeout  = 10 * time.Minute
+	pushStall    = 90 * time.Second
 	cloneTimeout = 60 * time.Minute
 	cloneStall   = 120 * time.Second
 	execWorkers  = 4
 )
 
-// Result is the outcome of one pull or clone.
+// Result is the outcome of one pull, clone, push, commit or switch.
 type Result struct {
 	Name    string
-	Action  string // "pull" or "clone"
+	Action  string // "pull", "clone", "push", "commit" or "switch"
 	OK      bool
 	Before  string // short SHA
 	After   string // short SHA
 	Commits int
 	Detail  string // plain explanation, success or failure
+	Raw     string // sanitized raw git output, shown on request
 }
 
 // Engine executes confirmed plans. It re-validates everything at run
@@ -116,6 +119,125 @@ func (e *Engine) Pull(ctx context.Context, entry *Entry) Result {
 	return res
 }
 
+// Push uploads the confirmed commits of one ready-to-push repo:
+// final fetch (failure cancels) -> local HEAD and remote SHA must equal
+// exactly what was confirmed -> local state rechecked -> push of the
+// exact refspec, never forced, no tags -> verify the remote branch now
+// points at local HEAD. The tool never commits as part of a push.
+func (e *Engine) Push(ctx context.Context, entry *Entry) Result {
+	f := entry.Facts
+	res := Result{Name: f.Name, Action: "push", Before: shortSHA(f.RemoteSHA)}
+	fail := func(format string, args ...any) Result {
+		res.Detail = fmt.Sprintf(format, args...)
+		return res
+	}
+	if entry.GH == nil || entry.GH.Fork || entry.GH.Archived || entry.Status != StatusReadyPush ||
+		len(f.Remotes) != 1 || f.RemoteHost != "github.com" || f.RemoteScheme != "https" ||
+		f.Branch == "" || f.UpstreamBranch != f.Branch || f.Dirty() || f.Behind > 0 {
+		return fail("Cancelled — nothing was uploaded. This project is not in a state sync-all may push (see the report for the exact reason). Scan again to see the fresh state.")
+	}
+	remote := f.Remotes[0]
+	if f.RemoteName != "" && f.RemoteName != remote {
+		return fail("Cancelled — nothing was uploaded. This branch follows a different connection than the project's only remote, so sync-all will not guess. Fix the branch link yourself, then scan again.")
+	}
+
+	if _, err := e.Git.Run(ctx, gitx.Options{
+		Dir: f.Path, Timeout: fetchTimeout, Stall: fetchStall,
+	}, "fetch", "--progress", remote); err != nil {
+		res.Raw = rawOf(err)
+		return fail("Cancelled — nothing was uploaded. The final check with GitHub (fetch) failed (%s), so sync-all did not trust the older scan. Check your internet/sign-in, then scan again.", err)
+	}
+	out, err := e.Git.Run(ctx, gitx.Options{Dir: f.Path, Timeout: gitTimeout},
+		"rev-parse", "@{upstream}")
+	if err != nil {
+		res.Raw = rawOf(err)
+		return fail("Cancelled — nothing was uploaded. After checking GitHub, sync-all could not read the GitHub branch state (%s). Scan again; if it keeps happening, check this project manually.", err)
+	}
+	if remoteSHA := strings.TrimSpace(out); remoteSHA != f.RemoteSHA {
+		return fail("Cancelled — nothing was uploaded. The GitHub branch moved after you confirmed (%s -> %s), so the plan you approved is out of date. Scan again and confirm the new plan.",
+			shortSHA(f.RemoteSHA), shortSHA(remoteSHA))
+	}
+	head, err := e.Git.Run(ctx, gitx.Options{Dir: f.Path, Timeout: gitTimeout},
+		"rev-parse", "HEAD")
+	if err != nil || strings.TrimSpace(head) != f.HeadSHA {
+		return fail("Cancelled — nothing was uploaded. This project received new commits since the scan, so it no longer matches the plan you confirmed. Scan again and confirm a fresh plan.")
+	}
+
+	// Recheck local state: the world may have changed since the scan.
+	fresh := (&Scanner{Git: e.Git, LFSInstalled: true}).gather(ctx, filepath.Dir(f.Path), f.Name)
+	switch {
+	case fresh.Dirty():
+		return fail("Cancelled — nothing was uploaded. Unsaved local work appeared in this project after the scan (%s). Commit it in Repo details (a separate step), then scan and push again.", fresh.LocalChanges())
+	case fresh.Branch != f.Branch || fresh.Detached || fresh.InProgress != "" ||
+		fresh.Behind > 0 || fresh.UpstreamGone || fresh.CustomHook || fresh.CustomFilter ||
+		fresh.UpstreamBranch != f.Branch || len(fresh.Remotes) != 1 ||
+		fresh.RemoteHost != "github.com" || fresh.RemoteScheme != "https" ||
+		fresh.Owner != f.Owner || fresh.Repo != f.Repo:
+		return fail("Cancelled — nothing was uploaded. This project changed since the scan (branch, connection or an unfinished operation). Scan again to see the fresh state.")
+	case fresh.HeadSHA != f.HeadSHA || fresh.RemoteSHA != f.RemoteSHA:
+		return fail("Cancelled — nothing was uploaded. This project or its GitHub branch moved since the scan. Scan again and confirm a fresh plan.")
+	}
+
+	if _, err := e.Git.Run(ctx, gitx.Options{
+		Dir: f.Path, Timeout: pushTimeout, Stall: pushStall,
+	}, "push", "--porcelain", remote, "HEAD:refs/heads/"+f.Branch); err != nil {
+		res.Raw = rawOf(err)
+		return fail("%s", plainPushError(err))
+	}
+
+	// Verify: the remote branch must now point exactly at local HEAD.
+	lsOut, err := e.Git.Run(ctx, gitx.Options{
+		Dir: f.Path, Timeout: fetchTimeout, Stall: fetchStall,
+	}, "ls-remote", remote, "refs/heads/"+f.Branch)
+	verified := false
+	if err == nil {
+		for _, line := range strings.Split(strings.TrimSpace(lsOut), "\n") {
+			if fields := strings.Fields(line); len(fields) == 2 && fields[0] == f.HeadSHA {
+				verified = true
+			}
+		}
+	}
+	if !verified {
+		if err != nil {
+			res.Raw = rawOf(err)
+		}
+		return fail("The upload ran, but the safety check afterwards could not confirm GitHub now has commit %s on branch %s. Nothing was undone automatically — scan again to see the real state, and check the repository on GitHub.",
+			shortSHA(f.HeadSHA), f.Branch)
+	}
+	res.OK = true
+	res.After = shortSHA(f.HeadSHA)
+	res.Commits = f.Ahead
+	res.Detail = fmt.Sprintf("uploaded and verified: %s -> %s (%d commit(s) pushed to branch %s)",
+		res.Before, res.After, res.Commits, f.Branch)
+	return res
+}
+
+// plainPushError translates a rejected/failed push. It never suggests
+// forcing and never retries.
+func plainPushError(err error) string {
+	raw := strings.ToLower(rawOf(err) + " " + err.Error())
+	switch {
+	case strings.Contains(raw, "protected branch") || strings.Contains(raw, "protected-branch"):
+		return "Upload refused by GitHub: branch protection rules rejected this push. Nothing was uploaded and nothing here changed. What to do: check the repository's branch rules on GitHub (a pull request may be required); sync-all will not work around them."
+	case strings.Contains(raw, "non-fast-forward") || strings.Contains(raw, "fetch first") ||
+		strings.Contains(raw, "rejected"):
+		return "Upload refused: GitHub's branch has commits this computer does not have, so uploading would overwrite them. Nothing was uploaded and nothing here changed. What to do: scan again; if the project is shown as diverged, sort it out manually — sync-all never forces an upload."
+	case strings.Contains(raw, "permission") || strings.Contains(raw, "403") ||
+		strings.Contains(raw, "authentication") || strings.Contains(raw, "could not read username"):
+		return fmt.Sprintf("Upload failed: GitHub did not accept your sign-in or permission for this repository (%s). Nothing was uploaded. What to do: check you are signed in to git with an account that may write to this repository, then scan and try again.", err)
+	default:
+		return fmt.Sprintf("Upload failed (%s). Nothing was uploaded and the project was left exactly as it is — sync-all does not retry or force anything. Scan again to see its real state.", err)
+	}
+}
+
+// rawOf extracts the sanitized raw git output from an error, if any.
+func rawOf(err error) string {
+	if ge, ok := err.(*gitx.Error); ok {
+		return ge.Raw
+	}
+	return ""
+}
+
 // Clone clones one missing repo into a temp sibling folder on the same
 // volume, verifies its identity, rechecks the destination is still
 // absent, then renames it into place. A failed clone removes only the
@@ -181,7 +303,7 @@ func randSuffix() string {
 // PlanItem is one confirmed action.
 type PlanItem struct {
 	Entry  *Entry
-	Action string // "pull" or "clone"
+	Action string // "pull", "clone" or "push"
 }
 
 // RunPlan executes items with limited parallelism, reporting each result
@@ -213,9 +335,12 @@ func (e *Engine) RunPlan(ctx context.Context, workspace string, items []PlanItem
 				return
 			}
 			var r Result
-			if item.Action == "clone" {
+			switch item.Action {
+			case "clone":
 				r = e.Clone(ctx, workspace, item.Entry)
-			} else {
+			case "push":
+				r = e.Push(ctx, item.Entry)
+			default:
 				r = e.Pull(ctx, item.Entry)
 			}
 			mu.Lock()

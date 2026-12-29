@@ -64,7 +64,9 @@ func plainName(s string) bool {
 // Classify decides the status of one local folder. gh may be nil (GitHub
 // not checked, or repo not owned). lfsInstalled reflects git-lfs presence.
 // The order matters: structural problems first, then identity, then
-// working-tree state, then ahead/behind. Only clean + behind-only is Ready.
+// working-tree state, then ahead/behind. Only clean + behind-only is
+// Ready (pull) and only clean + ahead-only on a same-named upstream
+// branch is ReadyPush.
 func Classify(f *Facts, gh *GHRepo, githubChecked, lfsInstalled bool) *Entry {
 	e := &Entry{Facts: f, GH: gh, EligibleAll: true}
 	block := func(reason, hint string) *Entry {
@@ -164,16 +166,19 @@ func Classify(f *Facts, gh *GHRepo, githubChecked, lfsInstalled bool) *Entry {
 		if c := collision(f); c != "" {
 			reason += "; downloading would overwrite your new file: " + c
 		}
-		return block(reason, "commit, stash or discard your changes yourself first; sync-all never updates a project with unsaved local work")
+		return block(reason, "open Repo details to review and commit the files you choose, or stash/discard them yourself; sync-all never pulls or pushes a project with unsaved local work")
 	case !f.FetchOK:
 		return unknown("sync-all could not reach GitHub for this project, so its state is unknown ("+f.FetchErr+")",
 			"this does NOT mean it is up to date; check your internet and GitHub sign-in, then press r to scan again")
 	case f.Ahead > 0 && f.Behind > 0:
 		return block(fmt.Sprintf("this project and GitHub have both moved on separately (%d commit(s) only here, %d only on GitHub)", f.Ahead, f.Behind),
 			"sort this out manually; sync-all never merges the two sides for you")
+	case f.Ahead > 0 && f.UpstreamBranch != "" && f.UpstreamBranch != f.Branch:
+		return block(fmt.Sprintf("branch %s follows a differently named branch on GitHub (%s), so sync-all will not push it", f.Branch, f.Upstream),
+			"push this one manually, or link it to a same-named GitHub branch yourself, then scan again")
 	case f.Ahead > 0:
-		return block(fmt.Sprintf("you have %d commit(s) on branch %s that are not uploaded to GitHub yet", f.Ahead, f.Branch),
-			"push them yourself first; sync-all does not auto-update a project with unuploaded commits")
+		e.Status = StatusReadyPush
+		return e
 	case f.Behind > 0:
 		e.Status = StatusReady
 		return e

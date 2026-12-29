@@ -15,6 +15,7 @@ const (
 	StatusUnknown                 // could not determine; treated as blocked
 	StatusNotCloned               // on GitHub, not on disk; clone candidate
 	StatusLocalOnly               // on disk, not among owned GitHub repos
+	StatusReadyPush               // clean, ahead only: safe to push
 )
 
 func (s Status) String() string {
@@ -31,6 +32,8 @@ func (s Status) String() string {
 		return "not cloned"
 	case StatusLocalOnly:
 		return "local only"
+	case StatusReadyPush:
+		return "ready to push"
 	}
 	return "?"
 }
@@ -56,16 +59,19 @@ type Facts struct {
 	Owner        string // normalized, lower case
 	Repo         string // normalized, lower case
 
-	Branch       string
-	Detached     bool
-	Upstream     string // e.g. origin/main
-	UpstreamGone bool
-	HeadSHA      string
-	RemoteSHA    string // upstream SHA after fetch
-	Ahead        int
-	Behind       int
-	FetchOK      bool
-	FetchErr     string
+	Branch         string
+	Detached       bool
+	Upstream       string // e.g. origin/main
+	UpstreamBranch string // branch name on the remote, e.g. main
+	RemoteName     string // remote the upstream belongs to, e.g. origin
+	UpstreamGone   bool
+	Unpushed       []string // "abc1234 subject" lines, newest first, capped
+	HeadSHA        string
+	RemoteSHA      string // upstream SHA after fetch
+	Ahead          int
+	Behind         int
+	FetchOK        bool
+	FetchErr       string
 
 	Modified  int
 	Staged    int
@@ -191,4 +197,5 @@ func (r *Report) ByStatus(s Status) []*Entry {
 }
 
 func (r *Report) Ready() []*Entry     { return r.ByStatus(StatusReady) }
+func (r *Report) ReadyPush() []*Entry { return r.ByStatus(StatusReadyPush) }
 func (r *Report) NotCloned() []*Entry { return r.ByStatus(StatusNotCloned) }

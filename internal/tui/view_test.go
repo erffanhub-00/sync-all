@@ -19,6 +19,9 @@ func fakeModel(w, h int) Model {
 			Status: core.StatusBlocked, Reason: "you have unsaved local work here: 1 changed file(s) not committed yet",
 			Hint: "commit, stash or discard your changes yourself first; sync-all never updates a project with unsaved local work"},
 		{Facts: &core.Facts{Name: "local-thing"}, Status: core.StatusLocalOnly, Reason: "not in your GitHub account"},
+		{Facts: &core.Facts{Name: "ahead-thing", Branch: "main", Ahead: 2,
+			Unpushed: []string{"abc1234 second", "def5678 first"}},
+			GH: &core.GHRepo{Name: "ahead-thing"}, Status: core.StatusReadyPush, EligibleAll: true},
 	}
 	for _, n := range []string{"cheat-terminal", "clone-new", "erffanhub-00", "erffanhub-bot", "erffanhub-post-bot", "farm-pulse", "free-classroom", "net-tester", "pull-all", "website-erffan"} {
 		rep.Entries = append(rep.Entries, &core.Entry{
@@ -97,5 +100,167 @@ func TestMouseWheelScrollsReport(t *testing.T) {
 	nm, _ = m.mouse(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelUp})
 	if nm.(Model).scroll != 0 {
 		t.Fatalf("wheel up should scroll back to 0, scroll=%d", nm.(Model).scroll)
+	}
+}
+
+func fakeDetail(w, h int) Model {
+	m := fakeModel(w, h)
+	entry := &core.Entry{
+		Facts: &core.Facts{Name: "gist-sync", Path: `E:\gist-sync`, Branch: "main",
+			Ahead: 1, Modified: 1, Untracked: 2, HeadSHA: "abc1234"},
+		GH: &core.GHRepo{Name: "gist-sync"}, Status: core.StatusBlocked,
+		Reason: "you have unsaved local work here",
+	}
+	m.detail = &core.RepoDetail{
+		Entry: entry, GitHubChecked: true, IdentityOK: true, Snapshot: "snap",
+		Files: []core.FileChange{
+			{Path: "README.md", Letter: "M", Index: '.', Worktree: 'M', Added: 12, Deleted: 4, Ticked: true, Tickable: true},
+			{Path: "notes.txt", Letter: "?", Index: '?', Worktree: '?', Added: 3, Untracked: true, Ticked: true, Tickable: true},
+			{Path: ".env", Letter: "?", Index: '?', Worktree: '?', Added: 1, Untracked: true,
+				Sensitive: true, Tickable: true, Note: "looks like a secret — left unticked"},
+			{Path: "sub", Letter: "M", Index: '.', Worktree: 'M', Submodule: true,
+				Note: "submodule — sync-all does not commit submodules"},
+		},
+		Branches: []core.BranchInfo{
+			{Name: "main", ShortSHA: "abc1234", Upstream: "origin/main", Current: true},
+			{Name: "feature", ShortSHA: "def5678"},
+		},
+	}
+	m.diffText = "@@ -1 +1 @@\n-old line\n+new line"
+	m.state = stDetail
+	return m
+}
+
+func TestDetailViewsFitTerminal(t *testing.T) {
+	for _, size := range [][2]int{{120, 40}, {80, 24}, {50, 15}, {200, 50}} {
+		m := fakeDetail(size[0], size[1])
+		checkFits(t, m.View(), size[0], size[1]) // detail
+		m.focus = focusMessage
+		m.commitMsg = "a commit message that is fairly long for a small terminal window"
+		checkFits(t, m.View(), size[0], size[1])
+		m.focus = focusActions
+		m.actionIdx = 1
+		checkFits(t, m.View(), size[0], size[1])
+		m.msg = "Push is unavailable: you have unsaved local work here; commit the files you choose first — pushing never commits for you. Nothing was changed."
+		checkFits(t, m.View(), size[0], size[1])
+		m.msg = ""
+		m.state = stHistory
+		for i := 0; i < 50; i++ {
+			m.history = append(m.history, core.CommitInfo{
+				ShortSHA: "abc1234", Subject: "a commit subject that goes on a bit",
+				Author: "Erfan", When: "2 hours ago", Unpushed: i < 2})
+		}
+		checkFits(t, m.View(), size[0], size[1])
+		m.state = stBranchPick
+		checkFits(t, m.View(), size[0], size[1])
+		m.state = stCommitPlan
+		checkFits(t, m.View(), size[0], size[1])
+		m.state = stSwitchPlan
+		m.switchTarget = "feature"
+		checkFits(t, m.View(), size[0], size[1])
+		// picker + push plans from the menu
+		m2 := fakeModel(size[0], size[1])
+		m2.menuIdx = 6
+		nm, _ := m2.chooseMenu(m2.menu()[6]) // Repo details
+		picker := nm.(Model)
+		if picker.state != stRepoPick {
+			t.Fatalf("menu 7 should open picker, state=%v", picker.state)
+		}
+		checkFits(t, picker.View(), size[0], size[1])
+		m2.menuIdx = 4
+		nm, _ = m2.chooseMenu(m2.menu()[4]) // Push all
+		pushAll := nm.(Model)
+		if pushAll.state != stPlan {
+			t.Fatalf("menu 5 should open push plan, state=%v", pushAll.state)
+		}
+		checkFits(t, pushAll.View(), size[0], size[1])
+		m2.menuIdx = 5
+		nm, _ = m2.chooseMenu(m2.menu()[5]) // Push one
+		pushOne := nm.(Model)
+		if pushOne.state != stPushOne {
+			t.Fatalf("menu 6 should open push-one picker, state=%v", pushOne.state)
+		}
+		checkFits(t, pushOne.View(), size[0], size[1])
+	}
+}
+
+func TestDetailKeysWheelAndMessageFocus(t *testing.T) {
+	m := fakeDetail(120, 40)
+	// Wheel moves file selection.
+	nm, _ := m.mouse(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown})
+	m = nm.(Model)
+	if m.fileIdx != 1 {
+		t.Fatalf("wheel down should select next file, idx=%d", m.fileIdx)
+	}
+	// Space unticks the selected file.
+	nm, _ = m.key(tea.KeyMsg{Type: tea.KeySpace})
+	m = nm.(Model)
+	if m.detail.Files[1].Ticked {
+		t.Fatal("space should untick notes.txt")
+	}
+	// Submodule cannot be ticked.
+	m.fileIdx = 3
+	nm, _ = m.key(tea.KeyMsg{Type: tea.KeySpace})
+	m = nm.(Model)
+	if m.detail.Files[3].Ticked || m.msg == "" {
+		t.Fatal("submodule tick must be refused with a message")
+	}
+	// Tab to message; typing shortcut letters types text instead.
+	m.msg = ""
+	nm, _ = m.key(tea.KeyMsg{Type: tea.KeyTab})
+	m = nm.(Model)
+	if m.focus != focusMessage {
+		t.Fatalf("tab should focus message, focus=%d", m.focus)
+	}
+	for _, r := range "cpuhb fix" {
+		var msg tea.KeyMsg
+		if r == ' ' {
+			msg = tea.KeyMsg{Type: tea.KeySpace}
+		} else {
+			msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}
+		}
+		nm, _ = m.key(msg)
+		m = nm.(Model)
+	}
+	if m.commitMsg != "cpuhb fix" {
+		t.Fatalf("message typing broken: %q", m.commitMsg)
+	}
+	if m.state != stDetail {
+		t.Fatal("typing in message must not trigger shortcuts")
+	}
+	// Enter in message opens the commit plan (README still ticked).
+	nm, _ = m.key(tea.KeyMsg{Type: tea.KeyEnter})
+	m = nm.(Model)
+	if m.state != stCommitPlan {
+		t.Fatalf("enter in message should open commit plan, state=%v msg=%q", m.state, m.msg)
+	}
+	// History wheel scrolls.
+	m.state = stHistory
+	m.history = make([]core.CommitInfo, 50)
+	nm, _ = m.mouse(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown})
+	if nm.(Model).histScroll != 3 {
+		t.Fatalf("history wheel should scroll by 3, got %d", nm.(Model).histScroll)
+	}
+}
+
+func TestPushNumberKeys(t *testing.T) {
+	m := fakeModel(120, 40)
+	nm, _ := m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'5'}})
+	plan := nm.(Model)
+	if plan.state != stPlan || len(plan.plan) == 0 || plan.plan[0].action != "push" {
+		t.Fatalf("number key 5 should open Push all plan, state=%v plan=%+v", plan.state, plan.plan)
+	}
+	if !plan.plan[0].selectable || !plan.plan[0].selected {
+		t.Fatal("ready-to-push repo must be ticked in Push all")
+	}
+	m = fakeModel(120, 40)
+	nm, _ = m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'6'}})
+	if nm.(Model).state != stPushOne {
+		t.Fatalf("number key 6 should open Push one, state=%v", nm.(Model).state)
+	}
+	m = fakeModel(120, 40)
+	nm, _ = m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'7'}})
+	if nm.(Model).state != stRepoPick {
+		t.Fatalf("number key 7 should open Repo details picker, state=%v", nm.(Model).state)
 	}
 }

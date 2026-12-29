@@ -53,11 +53,13 @@ func (k Kind) String() string {
 	}
 }
 
-// Error is a sanitized subprocess failure. Msg never contains a raw
-// command line, URL or credential.
+// Error is a sanitized subprocess failure. Msg and Raw never contain a
+// raw command line, URL or credential. Raw is the longer sanitized git
+// output the UI can show on request; Msg is the short summary.
 type Error struct {
 	Kind Kind
 	Msg  string
+	Raw  string
 }
 
 func (e *Error) Error() string {
@@ -85,17 +87,24 @@ func New() *Runner { return &Runner{Bin: "git"} }
 
 var (
 	urlRe  = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s'"]+`)
+	scpRe  = regexp.MustCompile(`[^\s'"]+@[^\s'":]+:[^\s'"]+`)
 	credRe = regexp.MustCompile(`(?i)(password|token|authorization)[=: ]+[^\s]+`)
 )
 
 // Sanitize strips URLs and credential-looking fragments from text that
 // came from a subprocess, then truncates it for display.
-func Sanitize(s string) string {
+func Sanitize(s string) string { return SanitizeLong(s, 300) }
+
+// SanitizeLong is Sanitize with a caller-chosen length cap, for the
+// raw-output view. Scp-like git addresses (git@host:path) are stripped
+// too, so no remote address or embedded credential can leak.
+func SanitizeLong(s string, limit int) string {
 	s = urlRe.ReplaceAllString(s, "<url>")
+	s = scpRe.ReplaceAllString(s, "<address>")
 	s = credRe.ReplaceAllString(s, "$1=<redacted>")
 	s = strings.TrimSpace(s)
-	if len(s) > 300 {
-		s = s[:300] + "…"
+	if limit > 0 && len(s) > limit {
+		s = s[:limit] + "…"
 	}
 	return s
 }
@@ -205,7 +214,8 @@ func (r *Runner) Run(ctx context.Context, opts Options, args ...string) (string,
 					Msg: "git finished but a helper process it started kept running, so sync-all stopped waiting"}
 			default:
 				msg := Sanitize(lastLines(stderr.String(), 3))
-				return stdout.String(), &Error{Kind: classify(stderr.String()), Msg: msg}
+				return stdout.String(), &Error{Kind: classify(stderr.String()), Msg: msg,
+					Raw: SanitizeLong(stderr.String(), 4000)}
 			}
 		case <-ticker.C:
 			if opts.Stall > 0 && stdout.idle() > opts.Stall && stderr.idle() > opts.Stall {

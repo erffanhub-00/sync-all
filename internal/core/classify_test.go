@@ -50,7 +50,14 @@ func TestClassify(t *testing.T) {
 		{"up to date", func(f *Facts, g *GHRepo) { f.Behind = 0 }, StatusUpToDate},
 		{"dirty blocked", func(f *Facts, g *GHRepo) { f.Modified = 1 }, StatusBlocked},
 		{"untracked blocked", func(f *Facts, g *GHRepo) { f.Untracked = 1 }, StatusBlocked},
-		{"ahead blocked", func(f *Facts, g *GHRepo) { f.Behind, f.Ahead = 0, 1 }, StatusBlocked},
+		{"ahead only ready to push", func(f *Facts, g *GHRepo) { f.Behind, f.Ahead = 0, 1 }, StatusReadyPush},
+		{"ahead upstream branch mismatch blocked", func(f *Facts, g *GHRepo) {
+			f.Behind, f.Ahead, f.UpstreamBranch = 0, 1, "dev"
+		}, StatusBlocked},
+		{"dirty and ahead blocked", func(f *Facts, g *GHRepo) { f.Behind, f.Ahead, f.Modified = 0, 1, 1 }, StatusBlocked},
+		{"ahead with custom hook blocked", func(f *Facts, g *GHRepo) {
+			f.Behind, f.Ahead, f.CustomHook, f.HookDetail = 0, 1, true, "pre-push"
+		}, StatusBlocked},
 		{"diverged blocked", func(f *Facts, g *GHRepo) { f.Ahead = 1 }, StatusBlocked},
 		{"detached blocked", func(f *Facts, g *GHRepo) { f.Detached = true }, StatusBlocked},
 		{"no upstream blocked", func(f *Facts, g *GHRepo) { f.Upstream = "" }, StatusBlocked},

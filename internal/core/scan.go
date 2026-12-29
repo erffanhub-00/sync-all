@@ -280,6 +280,16 @@ func (s *Scanner) gather(ctx context.Context, workspace, name string) *Facts {
 			f.UpstreamGone = true
 		}
 	}
+	if f.Branch != "" {
+		if out, err := s.git(ctx, f.Path, gitTimeout,
+			"config", "--get", "branch."+f.Branch+".remote"); err == nil {
+			f.RemoteName = strings.TrimSpace(out)
+		}
+		if out, err := s.git(ctx, f.Path, gitTimeout,
+			"config", "--get", "branch."+f.Branch+".merge"); err == nil {
+			f.UpstreamBranch = strings.TrimPrefix(strings.TrimSpace(out), "refs/heads/")
+		}
+	}
 
 	s.readStatus(ctx, f)
 	if out, err := s.git(ctx, f.Path, gitTimeout, "stash", "list"); err == nil {
@@ -314,6 +324,16 @@ func (s *Scanner) gather(ctx context.Context, workspace, name string) *Facts {
 			if len(fields) == 2 {
 				f.Ahead, _ = strconv.Atoi(fields[0])
 				f.Behind, _ = strconv.Atoi(fields[1])
+			}
+		}
+		if f.Ahead > 0 {
+			if out, err := s.git(ctx, f.Path, gitTimeout,
+				"log", "--pretty=format:%h %s", "@{upstream}..HEAD"); err == nil {
+				for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+					if line = strings.TrimSpace(line); line != "" && len(f.Unpushed) < 20 {
+						f.Unpushed = append(f.Unpushed, line)
+					}
+				}
 			}
 		}
 		if f.Behind > 0 {

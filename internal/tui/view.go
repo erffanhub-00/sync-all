@@ -94,8 +94,20 @@ func (m Model) View() string {
 		v = m.scanView()
 	case stChangeFolder:
 		v = m.folderView()
-	case stPlan, stPullOne:
+	case stPlan, stPullOne, stPushOne:
 		v = m.planView()
+	case stRepoPick:
+		v = m.pickerView()
+	case stDetail:
+		v = m.detailView()
+	case stHistory:
+		v = m.historyView()
+	case stBranchPick:
+		v = m.branchView()
+	case stCommitPlan:
+		v = m.commitPlanView()
+	case stSwitchPlan:
+		v = m.switchPlanView()
 	case stExecuting, stResults:
 		v = m.resultsView()
 	default:
@@ -161,19 +173,21 @@ func (m Model) summaryChips(width int) string {
 	if width < 70 {
 		return boldSt(green).Render(fmt.Sprintf("✓%d up", len(r.ByStatus(core.StatusUpToDate)))) +
 			dimStyle.Render(" · ") + boldSt(green).Render(fmt.Sprintf("↓%d ready", len(r.Ready()))) +
+			dimStyle.Render(" · ") + boldSt(magenta).Render(fmt.Sprintf("↑%d push", len(r.ReadyPush()))) +
 			dimStyle.Render(" · ") + boldSt(cyan).Render(fmt.Sprintf("+%d new", len(r.NotCloned()))) +
 			dimStyle.Render(" · ") + boldSt(yellow).Render(fmt.Sprintf("!%d check", blocked))
 	}
 	parts := []string{
 		chip("✓", green, len(r.ByStatus(core.StatusUpToDate)), "up to date"),
 		chip("↓", green, len(r.Ready()), "ready"),
+		chip("↑", magenta, len(r.ReadyPush()), "to push"),
 		chip("+", cyan, len(r.NotCloned()), "missing"),
 		chip("!", yellow, blocked, "attention"),
 	}
 	s := strings.Join(parts, dimStyle.Render("  ·  "))
 	if lipgloss.Width(s) > width {
-		s = strings.Join(parts[:2], dimStyle.Render("  ·  ")) + "\n" +
-			strings.Join(parts[2:], dimStyle.Render("  ·  "))
+		s = strings.Join(parts[:3], dimStyle.Render("  ·  ")) + "\n" +
+			strings.Join(parts[3:], dimStyle.Render("  ·  "))
 	}
 	return s
 }
@@ -284,6 +298,22 @@ func (m Model) reportLines() []string {
 		}
 		return s
 	})
+	section("↑ Ready to push — commits on this computer, safe to upload", magenta, r.ReadyPush(), func(e *core.Entry) string {
+		f := e.Facts
+		commits := "commits"
+		if f.Ahead == 1 {
+			commits = "commit"
+		}
+		s := fmt.Sprintf("%s %-24s branch %s · %d %s not uploaded to GitHub yet",
+			boldSt(magenta).Render("↑"), f.Name, f.Branch, f.Ahead, commits)
+		if e.Duplicate {
+			s += " · the same repository also exists in another folder, so push it with Push one"
+		}
+		for _, c := range f.Unpushed {
+			s += "\n      " + dimStyle.Render(c)
+		}
+		return s
+	})
 	section("+ On GitHub but not on this computer yet", cyan, r.NotCloned(), func(e *core.Entry) string {
 		vis := "public"
 		if e.GH.Private {
@@ -337,7 +367,7 @@ func (m Model) menuLayout() (headerH, reportH, menuTop int) {
 		// Compact: header + summary line + menu + footer, no report window.
 		return headerH, 1, headerH + 1
 	}
-	menuH := len(m.menu()) + 3 // rows + title + border
+	menuH := m.menuVisibleRows() + 3 // rows + title + border
 	msgH := 0
 	if m.msg != "" {
 		msgH = len(wrapLine(m.msg, m.width-4))
@@ -351,12 +381,42 @@ func (m Model) menuLayout() (headerH, reportH, menuTop int) {
 	return
 }
 
+// menuVisibleRows caps the menu window on short terminals; the
+// selected row is always kept visible (see menuStart).
+func (m Model) menuVisibleRows() int {
+	n := len(m.menu())
+	if m.height >= 22 {
+		return n
+	}
+	headerH := lipgloss.Height(m.header())
+	msgH := 0
+	if m.msg != "" {
+		msgH = len(wrapLine(m.msg, m.width-4))
+	}
+	rows := m.height - headerH - 1 - msgH - 1 - 3 // summary, footer, panel title+border
+	if rows < 3 {
+		rows = 3
+	}
+	if rows > n {
+		rows = n
+	}
+	return rows
+}
+
+func (m Model) menuStart() int {
+	vis := m.menuVisibleRows()
+	if m.menuIdx >= vis {
+		return m.menuIdx - vis + 1
+	}
+	return 0
+}
+
 func (m Model) menuFooter() string {
 	if m.height < 22 {
 		return footer(m.width, keyChip("↑↓", "choose"), keyChip("Enter", "open"), keyChip("q", "quit"))
 	}
 	return footer(m.width,
-		keyChip("↑↓", "choose"), keyChip("1-6", "jump"), keyChip("Enter", "open"),
+		keyChip("↑↓", "choose"), keyChip("1-9", "jump"), keyChip("Enter", "open"),
 		keyChip("r", "rescan"), keyChip("wheel/PgDn", "scroll"), keyChip("q", "quit"))
 }
 
@@ -395,12 +455,19 @@ func (m Model) menuView() string {
 			b.WriteString(errStyle.Render(l) + "\n")
 		}
 	}
-	// Menu window: button-like rows.
+	// Menu window: button-like rows (a window of them on short screens).
+	menu := m.menu()
+	start := m.menuStart()
+	end := min(len(menu), start+m.menuVisibleRows())
 	var rows []string
-	for i, item := range m.menu() {
-		rows = append(rows, m.menuRow(i, item))
+	for i := start; i < end; i++ {
+		rows = append(rows, m.menuRow(i, menu[i]))
 	}
-	b.WriteString(panel("What do you want to do?", accent, rows, m.width) + "\n")
+	title := "What do you want to do?"
+	if end-start < len(menu) {
+		title = fmt.Sprintf("What do you want to do? (%d-%d of %d, ↑↓ for more)", start+1, end, len(menu))
+	}
+	b.WriteString(panel(title, accent, rows, m.width) + "\n")
 	b.WriteString(m.menuFooter())
 	return b.String()
 }
@@ -446,8 +513,12 @@ func truncate(s string, width int) string {
 func (m Model) planView() string {
 	var head []string
 	head = append(head, titleStyle.Render(m.planTitle))
-	if m.state == stPullOne {
-		head = append(head, dimStyle.Render("Only repos that are safe to update can be picked. The rest say why not."))
+	if m.state == stPullOne || m.state == stPushOne {
+		if m.state == stPushOne {
+			head = append(head, dimStyle.Render("Only repos that are safe to upload can be picked. The rest say why not. Pushing never commits for you."))
+		} else {
+			head = append(head, dimStyle.Render("Only repos that are safe to update can be picked. The rest say why not."))
+		}
 		head = append(head, dimStyle.Render("Picking one only shows its confirmation — nothing runs yet."))
 	} else {
 		selected := 0
@@ -515,8 +586,8 @@ func (m Model) planFooter() string {
 	if m.height < 22 {
 		return footer(m.width, keyChip("Enter", "CONFIRM"), keyChip("Esc", "back"))
 	}
-	if m.state == stPullOne {
-		return footer(m.width, keyChip("↑↓", "choose"), keyChip("Enter", "pick this repo"),
+	if m.state == stPullOne || m.state == stPushOne {
+		return footer(m.width, keyChip("↑↓/wheel", "choose"), keyChip("Enter", "pick this repo"),
 			keyChip("Esc", "back, change nothing"))
 	}
 	confirm := lipgloss.NewStyle().Bold(true).Foreground(selFg).
@@ -583,7 +654,8 @@ func (m Model) resultsView() string {
 	if m.state == stExecuting {
 		foot = footer(m.width, keyChip("Esc", "stop safely: nothing new starts, the running item is stopped, then the real state is rescanned"))
 	} else {
-		foot = footer(m.width, keyChip("Enter", "scan again to see the fresh state"), keyChip("q", "quit"))
+		foot = footer(m.width, keyChip("Enter", "scan again to see the fresh state"),
+			keyChip("d", "raw git output"), keyChip("q", "quit"))
 	}
 	msgH := 0
 	if m.msg != "" {
@@ -598,6 +670,12 @@ func (m Model) resultsView() string {
 		}
 		line := fmt.Sprintf("%s %-9s %-24s %s", boldSt(c).Render(mark), actionLabel(r.Action), r.Name, r.Detail)
 		body = append(body, wrapLine(line, m.width-4)...)
+		if m.showRaw && r.Raw != "" {
+			body = append(body, dimStyle.Render("  raw git output (addresses/secrets removed):"))
+			for _, raw := range strings.Split(r.Raw, "\n") {
+				body = append(body, dimStyle.Render("  "+truncate(raw, m.width-6)))
+			}
+		}
 	}
 	if m.state == stExecuting {
 		body = append(body, "", dimStyle.Render(fmt.Sprintf("%d item(s) still to finish…", m.remaining)))

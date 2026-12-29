@@ -1,7 +1,9 @@
 // sync-all keeps a projects folder in sync with your GitHub account:
-// it clones the repos you are missing and fast-forward pulls the ones
-// you have — only clean, behind-only repos, only after you confirm a
-// plan, and never by merging, rebasing or overwriting local work.
+// it clones the repos you are missing, fast-forward pulls the ones you
+// have, pushes your confirmed commits, and shows per-repo details
+// (changed files, commit, history, branches) — only after you confirm
+// a plan, and never by merging, rebasing, forcing or overwriting
+// local work.
 package main
 
 import (
@@ -17,7 +19,7 @@ import (
 	"github.com/erffanhub-00/sync-all/internal/tui"
 )
 
-const version = "1.0.0"
+const version = "1.1.0"
 
 func main() {
 	folder := flag.String("folder", "", "your projects folder (remembered for next runs)")

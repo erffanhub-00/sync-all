@@ -53,6 +53,21 @@ func RenderReport(r *Report) string {
 		}
 		return s
 	})
+	section("Ready to push — commits on this computer, safe to upload", r.ReadyPush(), func(e *Entry) string {
+		f := e.Facts
+		commits := "commits"
+		if f.Ahead == 1 {
+			commits = "commit"
+		}
+		s := fmt.Sprintf("↑ %-24s branch %s · %d %s not uploaded to GitHub yet", f.Name, f.Branch, f.Ahead, commits)
+		if e.Duplicate {
+			s += " · the same repository also exists in another folder, so push it with Push one"
+		}
+		for _, c := range f.Unpushed {
+			s += "\n      " + c
+		}
+		return s
+	})
 	section("On GitHub but not on this computer yet", r.NotCloned(), func(e *Entry) string {
 		vis := "public"
 		if e.GH.Private {
