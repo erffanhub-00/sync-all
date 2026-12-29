@@ -1,0 +1,162 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/erffanhub-00/sync-all/internal/gitx"
+)
+
+// Credential is the stored GitHub sign-in, held in memory only and zeroed
+// as soon as the API work is done. It is never logged, saved, put in an
+// argument or a URL.
+type Credential struct {
+	Username []byte
+	Password []byte
+}
+
+func (c *Credential) Zero() {
+	for i := range c.Username {
+		c.Username[i] = 0
+	}
+	for i := range c.Password {
+		c.Password[i] = 0
+	}
+}
+
+// FillCredential asks git's credential helper (Git Credential Manager on
+// Windows) for the stored github.com HTTPS credential, over pipes.
+func FillCredential(ctx context.Context, git *gitx.Runner) (*Credential, error) {
+	out, err := git.Run(ctx, gitx.Options{
+		Timeout: 30 * time.Second,
+		Stdin:   []byte("protocol=https\nhost=github.com\n\n"),
+	}, "credential", "fill")
+	if err != nil {
+		return nil, fmt.Errorf("no stored GitHub sign-in found (%s)", err)
+	}
+	cred := &Credential{}
+	for _, line := range strings.Split(out, "\n") {
+		k, v, found := strings.Cut(strings.TrimRight(line, "\r"), "=")
+		if !found {
+			continue
+		}
+		switch k {
+		case "username":
+			cred.Username = []byte(v)
+		case "password":
+			cred.Password = []byte(v)
+		}
+	}
+	if len(cred.Password) == 0 {
+		cred.Zero()
+		return nil, fmt.Errorf("stored GitHub sign-in is incomplete")
+	}
+	return cred, nil
+}
+
+// GitHub is a minimal API client: who am I, and which repos do I own.
+type GitHub struct {
+	Base  string // https://api.github.com
+	HTTP  *http.Client
+	Token []byte // borrowed from Credential; not owned, not copied to disk
+}
+
+func NewGitHub(cred *Credential) *GitHub {
+	return &GitHub{
+		Base:  "https://api.github.com",
+		HTTP:  &http.Client{Timeout: 15 * time.Second},
+		Token: cred.Password,
+	}
+}
+
+type apiRepo struct {
+	Name          string `json:"name"`
+	Private       bool   `json:"private"`
+	Fork          bool   `json:"fork"`
+	Archived      bool   `json:"archived"`
+	Disabled      bool   `json:"disabled"`
+	Size          int64  `json:"size"`
+	DefaultBranch string `json:"default_branch"`
+	Owner         struct {
+		Login string `json:"login"`
+	} `json:"owner"`
+}
+
+func (g *GitHub) get(ctx context.Context, path string, v any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.Base+path, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Authorization", "Bearer "+string(g.Token))
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	resp, err := g.HTTP.Do(req)
+	if err != nil {
+		return fmt.Errorf("GitHub API unreachable (network)")
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized:
+		return fmt.Errorf("stored GitHub sign-in was rejected; sign in again with git")
+	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
+		if resp.Header.Get("X-RateLimit-Remaining") == "0" {
+			reset := resp.Header.Get("X-RateLimit-Reset")
+			if ts, err := strconv.ParseInt(reset, 10, 64); err == nil {
+				return fmt.Errorf("GitHub API rate limit reached; resets at %s",
+					time.Unix(ts, 0).Format("15:04"))
+			}
+			return fmt.Errorf("GitHub API rate limit reached")
+		}
+		return fmt.Errorf("GitHub API refused the request (HTTP %d)", resp.StatusCode)
+	case resp.StatusCode != http.StatusOK:
+		return fmt.Errorf("GitHub API error (HTTP %d)", resp.StatusCode)
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		return fmt.Errorf("GitHub API returned an unreadable response")
+	}
+	return nil
+}
+
+// Account returns the login the credential belongs to.
+func (g *GitHub) Account(ctx context.Context) (string, error) {
+	var user struct {
+		Login string `json:"login"`
+	}
+	if err := g.get(ctx, "/user", &user); err != nil {
+		return "", err
+	}
+	if user.Login == "" {
+		return "", fmt.Errorf("GitHub API did not identify the account")
+	}
+	return user.Login, nil
+}
+
+// OwnedRepos lists every repository the account owns, public and
+// private, following pagination to the end.
+func (g *GitHub) OwnedRepos(ctx context.Context) ([]*GHRepo, error) {
+	var out []*GHRepo
+	for page := 1; ; page++ {
+		var batch []apiRepo
+		path := fmt.Sprintf("/user/repos?affiliation=owner&per_page=100&page=%d", page)
+		if err := g.get(ctx, path, &batch); err != nil {
+			return nil, err
+		}
+		for _, r := range batch {
+			out = append(out, &GHRepo{
+				Name: r.Name, Owner: r.Owner.Login, Private: r.Private,
+				Fork: r.Fork, Archived: r.Archived, Disabled: r.Disabled,
+				SizeKB: r.Size, DefaultBranch: r.DefaultBranch,
+			})
+		}
+		if len(batch) < 100 {
+			return out, nil
+		}
+	}
+}
