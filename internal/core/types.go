@@ -98,11 +98,11 @@ func (f *Facts) LocalChanges() string {
 			parts = append(parts, itoa(n)+" "+label)
 		}
 	}
-	add(f.Modified, "modified")
-	add(f.Staged, "staged")
-	add(f.Untracked, "untracked")
-	add(f.Unmerged, "unmerged")
-	return strings.Join(parts, ", ")
+	add(f.Modified, "changed file(s) not committed yet")
+	add(f.Staged, "file(s) ready to commit (staged)")
+	add(f.Untracked, "new file(s) git does not track yet")
+	add(f.Unmerged, "unresolved conflict(s)")
+	return strings.Join(parts, "; ")
 }
 
 func itoa(n int) string {

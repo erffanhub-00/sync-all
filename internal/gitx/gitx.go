@@ -37,19 +37,19 @@ func (k Kind) String() string {
 	case KindOK:
 		return "ok"
 	case KindTimeout:
-		return "timeout"
+		return "took too long"
 	case KindStall:
-		return "stalled (no output)"
+		return "git stopped responding"
 	case KindNetwork:
-		return "network error"
+		return "network problem"
 	case KindCancelled:
-		return "cancelled"
+		return "cancelled by you"
 	case KindChildWait:
-		return "child process did not exit"
+		return "a helper process kept running"
 	case KindNotFound:
 		return "git not found"
 	default:
-		return "git error"
+		return "git reported an error"
 	}
 }
 
@@ -174,7 +174,7 @@ func (r *Runner) Run(ctx context.Context, opts Options, args ...string) (string,
 
 	if err := cmd.Start(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
-			return "", &Error{Kind: KindNotFound, Msg: "git is not installed or not in PATH"}
+			return "", &Error{Kind: KindNotFound, Msg: "git is not installed, or Windows cannot find it (not in PATH). Install git, then run sync-all again"}
 		}
 		return "", &Error{Kind: KindGitError, Msg: Sanitize(err.Error())}
 	}
@@ -194,15 +194,15 @@ func (r *Runner) Run(ctx context.Context, opts Options, args ...string) (string,
 			switch {
 			case stallErr:
 				return stdout.String(), &Error{Kind: KindStall,
-					Msg: fmt.Sprintf("no output for %s; process stopped", opts.Stall)}
+					Msg: fmt.Sprintf("git produced no output for %s, so sync-all stopped it instead of waiting forever", opts.Stall)}
 			case errors.Is(ctx.Err(), context.DeadlineExceeded):
 				return stdout.String(), &Error{Kind: KindTimeout,
-					Msg: fmt.Sprintf("exceeded %s; process stopped", timeout)}
+					Msg: fmt.Sprintf("this took longer than %s, so sync-all stopped it instead of waiting forever", timeout)}
 			case errors.Is(ctx.Err(), context.Canceled):
-				return stdout.String(), &Error{Kind: KindCancelled, Msg: "stopped by user"}
+				return stdout.String(), &Error{Kind: KindCancelled, Msg: "you stopped it; nothing new was started after that"}
 			case errors.Is(err, exec.ErrWaitDelay):
 				return stdout.String(), &Error{Kind: KindChildWait,
-					Msg: "git exited but a child process kept running"}
+					Msg: "git finished but a helper process it started kept running, so sync-all stopped waiting"}
 			default:
 				msg := Sanitize(lastLines(stderr.String(), 3))
 				return stdout.String(), &Error{Kind: classify(stderr.String()), Msg: msg}

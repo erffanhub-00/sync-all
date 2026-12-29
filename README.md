@@ -28,7 +28,7 @@ Put the exe anywhere; on first run it suggests its own folder as the projects fo
 
 ## How it works
 
-1. Run `sync-all.exe`. It scans first and shows a full report before you choose anything: ready to sync, not cloned yet (exact names), blocked or unknown with the reason and how to fix it, local-only repos, and up-to-date ones. Local changes are always reported in detail (modified / staged / untracked / unmerged).
+1. Run `sync-all.exe`. It checks first — changing nothing — and shows a full report before you choose anything: ready to update, on GitHub but not on this computer yet (exact names), needs your attention with the reason and what to do, only-on-this-computer repos, and already-up-to-date ones. Unsaved local work is always reported in plain words.
 2. Pick from the menu: **Sync all**, **Clone missing**, **Pull all**, **Pull one**, **Change folder**, **Quit**. Arrow keys move, Enter selects.
 3. Every action shows its exact plan first. Toggle items with Space; blocked repos are shown with their reason and cannot be selected. Nothing runs until you confirm.
 4. After running, you get a per-repo result with before/after commit SHAs, then a fresh rescan.

@@ -62,16 +62,16 @@ func (e *Engine) Pull(ctx context.Context, entry *Entry) Result {
 	if _, err := e.Git.Run(ctx, gitx.Options{
 		Dir: f.Path, Timeout: fetchTimeout, Stall: fetchStall,
 	}, "fetch", "--progress", remote); err != nil {
-		return fail("cancelled: final fetch failed (%s); cached state not trusted", err)
+		return fail("Cancelled — nothing was changed. The final check with GitHub (fetch) failed (%s), so sync-all did not trust the older scan. Check your internet/sign-in, then scan again.", err)
 	}
 	out, err := e.Git.Run(ctx, gitx.Options{Dir: f.Path, Timeout: gitTimeout},
 		"rev-parse", "@{upstream}")
 	if err != nil {
-		return fail("cancelled: upstream unreadable after fetch (%s)", err)
+		return fail("Cancelled — nothing was changed. After checking GitHub, sync-all could not read which commit to download (%s). Scan again; if it keeps happening, check this project manually.", err)
 	}
 	target := strings.TrimSpace(out)
 	if target != f.RemoteSHA {
-		return fail("cancelled: remote moved since you confirmed (%s -> %s); rescan and confirm again",
+		return fail("Cancelled — nothing was changed. New commits arrived on GitHub after you confirmed (%s -> %s), so the plan you approved is out of date. Scan again and confirm the new plan.",
 			shortSHA(f.RemoteSHA), shortSHA(target))
 	}
 
@@ -79,40 +79,40 @@ func (e *Engine) Pull(ctx context.Context, entry *Entry) Result {
 	fresh := (&Scanner{Git: e.Git, LFSInstalled: true}).gather(ctx, filepath.Dir(f.Path), f.Name)
 	// gather() refetches; require the same clean, behind-only picture.
 	if fresh.Dirty() {
-		return fail("cancelled: local changes appeared (%s)", fresh.LocalChanges())
+		return fail("Cancelled — nothing was changed. Unsaved local work appeared in this project after the scan (%s). Commit, stash or discard it yourself, then scan again.", fresh.LocalChanges())
 	}
 	if fresh.Branch != f.Branch || fresh.Detached || fresh.InProgress != "" ||
 		fresh.Ahead > 0 || fresh.UpstreamGone || fresh.CustomHook || fresh.CustomFilter {
-		return fail("cancelled: repository state changed since the scan; rescan")
+		return fail("Cancelled — nothing was changed. This project changed since the scan (branch, unuploaded commits or an unfinished operation). Scan again to see the fresh state.")
 	}
 	if fresh.HeadSHA != f.HeadSHA {
-		return fail("cancelled: HEAD moved since the scan; rescan")
+		return fail("Cancelled — nothing was changed. This project received new commits since the scan. Scan again and confirm a fresh plan.")
 	}
 
 	if _, err := e.Git.Run(ctx, gitx.Options{
 		Dir: f.Path, Timeout: pullTimeout, Stall: pullStall,
 	}, "pull", "--ff-only", "--progress"); err != nil {
-		return fail("pull failed (%s); repository left as-is, no rollback attempted", err)
+		return fail("Update failed (%s). The project was left exactly as it is — sync-all does not undo or force anything. Scan again to see its real state.", err)
 	}
 
 	head, err := e.Git.Run(ctx, gitx.Options{Dir: f.Path, Timeout: gitTimeout},
 		"rev-parse", "HEAD")
 	if err != nil || strings.TrimSpace(head) != target {
-		return fail("pull ran but verification failed: HEAD is %s, expected %s; inspect manually",
+		return fail("The update ran, but the safety check afterwards failed: the project is at commit %s, expected %s. Nothing was undone automatically — please inspect this project manually.",
 			shortSHA(strings.TrimSpace(head)), shortSHA(target))
 	}
 	status, err := e.Git.Run(ctx, gitx.Options{Dir: f.Path, Timeout: gitTimeout},
 		"status", "--porcelain=v2", "--untracked-files=normal")
 	if err != nil || strings.TrimSpace(status) != "" {
-		return fail("pull ran but working tree is not clean afterwards; inspect manually")
+		return fail("The update ran, but the project files are not clean afterwards. Nothing was undone automatically — please inspect this project manually.")
 	}
 	if op := inProgress(filepath.Join(f.Path, ".git")); op != "" {
-		return fail("pull ran but %s is in progress afterwards; inspect manually", op)
+		return fail("The update ran, but an unfinished git operation (%s) is open afterwards. Nothing was undone automatically — please inspect this project manually.", op)
 	}
 	res.OK = true
 	res.After = shortSHA(target)
 	res.Commits = f.Behind
-	res.Detail = fmt.Sprintf("%s -> %s (%d commit(s))", res.Before, res.After, res.Commits)
+	res.Detail = fmt.Sprintf("updated and verified: %s -> %s (%d new commit(s) downloaded)", res.Before, res.After, res.Commits)
 	return res
 }
 
@@ -129,13 +129,13 @@ func (e *Engine) Clone(ctx context.Context, workspace string, entry *Entry) Resu
 	}
 	dest := filepath.Join(workspace, gh.Name)
 	if _, err := os.Lstat(dest); err == nil {
-		return fail("cancelled: destination folder now exists; clone never overwrites")
+		return fail("Cancelled — nothing was changed. A folder with this name now exists, and downloading never overwrites an existing folder. Move or rename it yourself if you still want this download.")
 	}
 	if free, ok := freeSpace(workspace); ok {
 		// API size is only an estimate: demand 3x plus a margin.
 		need := gh.SizeKB*1024*3 + 100<<20
 		if int64(free) < need {
-			return fail("cancelled: not enough free space (repo size is an estimate; safety margin required)")
+			return fail("Cancelled — nothing was downloaded. There may not be enough free disk space (the size from GitHub is only an estimate, so sync-all keeps a safety margin). Free some space, then try again.")
 		}
 	}
 	tmp := filepath.Join(workspace, ".sync-all-tmp-"+gh.Name+"-"+randSuffix())
@@ -144,29 +144,29 @@ func (e *Engine) Clone(ctx context.Context, workspace string, entry *Entry) Resu
 		Dir: workspace, Timeout: cloneTimeout, Stall: cloneStall,
 	}, "clone", "--progress", url, tmp); err != nil {
 		os.RemoveAll(tmp)
-		return fail("clone failed (%s); partial download removed", err)
+		return fail("Download failed (%s). The partial download was removed, so no broken folder was left behind. Check your internet/sign-in, then try again.", err)
 	}
 	out, err := e.Git.Run(ctx, gitx.Options{Dir: tmp, Timeout: gitTimeout},
 		"config", "--get", "remote.origin.url")
 	if err != nil {
 		os.RemoveAll(tmp)
-		return fail("clone verification failed: origin unreadable; download removed")
+		return fail("Downloaded, but the safety check failed: sync-all could not confirm where it came from, so the download was removed. Nothing else was changed.")
 	}
 	_, _, owner, repo, ok := NormalizeRemote(strings.TrimSpace(out))
 	if !ok || owner != strings.ToLower(gh.Owner) || repo != strings.ToLower(gh.Name) {
 		os.RemoveAll(tmp)
-		return fail("clone verification failed: origin identity mismatch; download removed")
+		return fail("Downloaded, but the safety check failed: it does not point at the expected GitHub repository, so the download was removed. Nothing else was changed.")
 	}
 	if _, err := os.Lstat(dest); err == nil {
 		os.RemoveAll(tmp)
-		return fail("cancelled: destination appeared during clone; download removed, folder untouched")
+		return fail("Cancelled — a folder with this name appeared while downloading, so the download was removed and that folder was left untouched.")
 	}
 	if err := os.Rename(tmp, dest); err != nil {
-		return fail("clone downloaded but could not be moved into place (%s); kept at %s",
+		return fail("Downloaded and verified, but it could not be moved into place (%s). Your download is safe in the folder %s — rename it yourself when ready.",
 			err, filepath.Base(tmp))
 	}
 	res.OK = true
-	res.Detail = "cloned into " + gh.Name
+	res.Detail = "downloaded and verified into folder " + gh.Name
 	return res
 }
 
@@ -203,7 +203,7 @@ func (e *Engine) RunPlan(ctx context.Context, workspace string, items []PlanItem
 				defer func() { <-sem }()
 			case <-ctx.Done():
 				r := Result{Name: item.Entry.Name(), Action: item.Action,
-					Detail: "cancelled before it started"}
+					Detail: "Cancelled before it started — nothing was changed."}
 				mu.Lock()
 				results[i] = r
 				mu.Unlock()

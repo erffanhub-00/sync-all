@@ -153,7 +153,7 @@ func TestPullCancelsWhenRemoteMoved(t *testing.T) {
 
 	f.advance(bare, "alpha", "three") // remote moves after confirmation
 	res := (&Engine{Git: gitx.New()}).Pull(context.Background(), e)
-	if res.OK || !strings.Contains(res.Detail, "remote moved") {
+	if res.OK || !strings.Contains(res.Detail, "New commits arrived on GitHub after you confirmed") {
 		t.Fatalf("want cancelled remote-moved, got %+v", res)
 	}
 	if head := f.git(dest, "rev-parse", "HEAD"); head != headBefore {
@@ -172,7 +172,7 @@ func TestPullCancelsWhenFinalFetchFails(t *testing.T) {
 
 	os.RemoveAll(bare) // network/remote gone
 	res := (&Engine{Git: gitx.New()}).Pull(context.Background(), e)
-	if res.OK || !strings.Contains(res.Detail, "final fetch failed") {
+	if res.OK || !strings.Contains(res.Detail, "final check with GitHub (fetch) failed") {
 		t.Fatalf("want cancelled final-fetch, got %+v", res)
 	}
 	if head := f.git(dest, "rev-parse", "HEAD"); head != headBefore {
@@ -256,14 +256,14 @@ func TestScanStates(t *testing.T) {
 		status Status
 		reason string
 	}{
-		"dirty":       {StatusBlocked, "local changes: 1 modified, 1 untracked"},
-		"ahead":       {StatusBlocked, "unpushed"},
-		"diverged":    {StatusBlocked, "diverged: 1 ahead, 1 behind"},
-		"detached":    {StatusBlocked, "detached"},
-		"noupstream":  {StatusBlocked, "no upstream"},
-		"sshrepo":     {StatusBlocked, "not HTTPS"},
-		"foldername":  {StatusLocalOnly, "not among your owned"},
-		"plainfolder": {StatusBlocked, "not a git repository"},
+		"dirty":       {StatusBlocked, "unsaved local work here: 1 changed file(s) not committed yet; 1 new file(s) git does not track yet"},
+		"ahead":       {StatusBlocked, "not uploaded to GitHub yet"},
+		"diverged":    {StatusBlocked, "both moved on separately (1 commit(s) only here, 1 only on GitHub)"},
+		"detached":    {StatusBlocked, "not on any branch"},
+		"noupstream":  {StatusBlocked, "not linked to a branch on GitHub"},
+		"sshrepo":     {StatusBlocked, "instead of HTTPS"},
+		"foldername":  {StatusLocalOnly, "not one of the repositories your GitHub account owns"},
+		"plainfolder": {StatusBlocked, "not a git project"},
 		"samplehooks": {StatusReady, ""},
 		"missing":     {StatusNotCloned, ""},
 		"oldfork":     {StatusBlocked, "fork"},
@@ -360,7 +360,7 @@ func TestOfflineReport(t *testing.T) {
 		t.Fatal("GitHub must be marked unchecked")
 	}
 	text := RenderReport(rep)
-	if !strings.Contains(text, "GitHub NOT checked") || !strings.Contains(text, "alpha") {
+	if !strings.Contains(text, "GitHub could not be checked") || !strings.Contains(text, "alpha") {
 		t.Errorf("offline report incomplete:\n%s", text)
 	}
 }

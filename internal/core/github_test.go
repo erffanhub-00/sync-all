@@ -62,7 +62,7 @@ func TestRateLimitAndMalformedAndUnauthorized(t *testing.T) {
 		w.Write([]byte("{not json"))
 	})
 	if _, err := bad.OwnedRepos(context.Background()); err == nil ||
-		!strings.Contains(err.Error(), "unreadable") {
+		!strings.Contains(err.Error(), "could not read") {
 		t.Errorf("malformed: %v", err)
 	}
 	unauth := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {

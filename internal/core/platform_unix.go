@@ -23,7 +23,7 @@ func Lock() (release func(), err error) {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, fmt.Errorf("another sync-all is already running")
+		return nil, fmt.Errorf("another copy of sync-all is already running. Close it first, then run this one again — nothing was changed")
 	}
 	return func() {
 		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)

@@ -20,9 +20,9 @@ import (
 const version = "1.0.0"
 
 func main() {
-	folder := flag.String("folder", "", "projects folder (saved for next runs)")
-	reportOnly := flag.Bool("report", false, "print the scan report and exit, change nothing")
-	showVersion := flag.Bool("version", false, "print version and exit")
+	folder := flag.String("folder", "", "your projects folder (remembered for next runs)")
+	reportOnly := flag.Bool("report", false, "only scan and print the report, then exit; changes nothing")
+	showVersion := flag.Bool("version", false, "print the sync-all version and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("sync-all", version)

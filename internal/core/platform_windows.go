@@ -28,7 +28,7 @@ func Lock() (release func(), err error) {
 		0, 1, 0, &ol)
 	if err != nil {
 		f.Close()
-		return nil, fmt.Errorf("another sync-all is already running")
+		return nil, fmt.Errorf("another copy of sync-all is already running. Close it first, then run this one again — nothing was changed")
 	}
 	return func() {
 		windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &ol)

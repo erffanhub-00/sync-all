@@ -9,7 +9,7 @@ import (
 // and --report mode share it, so what tests see is what users see.
 func RenderReport(r *Report) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "sync-all · %s\n", r.Workspace)
+	fmt.Fprintf(&b, "sync-all — projects folder: %s\n", r.Workspace)
 	if r.GitHubOK {
 		owned := 0
 		for _, e := range r.Entries {
@@ -17,13 +17,15 @@ func RenderReport(r *Report) string {
 				owned++
 			}
 		}
-		fmt.Fprintf(&b, "GitHub account: %s · %d owned repos\n", r.Account, owned)
+		fmt.Fprintf(&b, "Signed in to GitHub as %s · you own %d repositories there\n", r.Account, owned)
 	} else {
-		fmt.Fprintf(&b, "GitHub NOT checked: %s\n", r.GitHubNote)
-		b.WriteString("Local state below is real; anything needing GitHub is unknown, not up to date.\n")
+		fmt.Fprintf(&b, "Warning: GitHub could not be checked. %s\n", r.GitHubNote)
+		b.WriteString("The list below only shows what is on this computer. Anything that needs GitHub\n")
+		b.WriteString("is marked unknown — it is NOT confirmed up to date. Nothing was changed.\n")
+		b.WriteString("Fix the problem above, then press r to scan again.\n")
 	}
 	for _, l := range r.Leftovers {
-		fmt.Fprintf(&b, "! leftover temp folder %s (interrupted clone; check and delete it yourself)\n", l)
+		fmt.Fprintf(&b, "! Leftover temporary folder %s from an interrupted download.\n      What to do: look inside it; if you do not need it, delete it yourself.\n", l)
 	}
 
 	section := func(title string, entries []*Entry, line func(*Entry) string) {
@@ -36,23 +38,27 @@ func RenderReport(r *Report) string {
 		}
 	}
 
-	section("Ready to sync", r.Ready(), func(e *Entry) string {
+	section("Ready to update — new commits on GitHub, safe to download", r.Ready(), func(e *Entry) string {
 		f := e.Facts
-		s := fmt.Sprintf("↓ %-24s %s · behind by %d", f.Name, f.Branch, f.Behind)
+		commits := "commits"
+		if f.Behind == 1 {
+			commits = "commit"
+		}
+		s := fmt.Sprintf("↓ %-24s branch %s · %d new %s on GitHub not downloaded yet", f.Name, f.Branch, f.Behind, commits)
 		if e.Duplicate {
-			s += " · DUPLICATE folder (Pull one only)"
+			s += " · the same repository also exists in another folder, so update it with Pull one"
 		}
 		if f.Stash > 0 {
-			s += fmt.Sprintf(" · %d stash(es) present", f.Stash)
+			s += fmt.Sprintf(" · %d saved stash(es) kept aside, untouched", f.Stash)
 		}
 		return s
 	})
-	section("Not cloned yet", r.NotCloned(), func(e *Entry) string {
+	section("On GitHub but not on this computer yet", r.NotCloned(), func(e *Entry) string {
 		vis := "public"
 		if e.GH.Private {
 			vis = "private"
 		}
-		return fmt.Sprintf("+ %-24s %s · %s", e.GH.Name, vis, e.GH.DefaultBranch)
+		return fmt.Sprintf("+ %-24s %s repository · main branch: %s", e.GH.Name, vis, e.GH.DefaultBranch)
 	})
 	var blocked []*Entry
 	for _, e := range r.Entries {
@@ -60,21 +66,21 @@ func RenderReport(r *Report) string {
 			blocked = append(blocked, e)
 		}
 	}
-	section("Blocked or unknown (never auto-touched)", blocked, func(e *Entry) string {
+	section("Needs your attention — sync-all will not touch these", blocked, func(e *Entry) string {
 		s := fmt.Sprintf("! %-24s %s", e.Name(), e.Reason)
 		if e.Facts != nil && e.Facts.Stash > 0 {
-			s += fmt.Sprintf(" · %d stash(es) present", e.Facts.Stash)
+			s += fmt.Sprintf(" · %d saved stash(es) kept aside, untouched", e.Facts.Stash)
 		}
 		if e.Hint != "" {
-			s += "\n      fix: " + e.Hint
+			s += "\n      What to do: " + e.Hint
 		}
 		return s
 	})
-	section("Local only", r.ByStatus(StatusLocalOnly), func(e *Entry) string {
+	section("Only on this computer (not in your GitHub account)", r.ByStatus(StatusLocalOnly), func(e *Entry) string {
 		f := e.Facts
 		s := fmt.Sprintf("· %-24s %s", f.Name, e.Reason)
 		if f.Dirty() {
-			s += " · local changes: " + f.LocalChanges()
+			s += " · unsaved local work: " + f.LocalChanges()
 		}
 		return s
 	})
@@ -83,7 +89,7 @@ func RenderReport(r *Report) string {
 		for i, e := range up {
 			names[i] = e.Name()
 		}
-		fmt.Fprintf(&b, "\nUp to date (%d): %s\n", len(up), strings.Join(names, ", "))
+		fmt.Fprintf(&b, "\nAlready up to date — nothing to do (%d): %s\n", len(up), strings.Join(names, ", "))
 	}
 	return b.String()
 }

@@ -139,7 +139,7 @@ func (s *Scanner) Scan(ctx context.Context, workspace string) (*Report, error) {
 	return rep, nil
 }
 
-var errNoGitHub = &plainError{"GitHub was not checked"}
+var errNoGitHub = &plainError{"GitHub was not checked in this run."}
 
 type plainError struct{ s string }
 
@@ -348,7 +348,7 @@ func inProgress(gitDir string) string {
 		{"rebase-merge", "rebase"},
 		{"rebase-apply", "rebase"},
 		{"CHERRY_PICK_HEAD", "cherry-pick"},
-		{"index.lock", "locked index (another git process, or a stale lock)"},
+		{"index.lock", "a git lock file (another git program may be running, or an old lock was left behind)"},
 	} {
 		if _, err := os.Lstat(filepath.Join(gitDir, c.file)); err == nil {
 			return c.label

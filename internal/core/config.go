@@ -58,32 +58,32 @@ func (c *Config) Save() error {
 func ValidateWorkspace(path string) error {
 	abs, err := filepath.Abs(strings.TrimSpace(path))
 	if err != nil || abs == "" {
-		return fmt.Errorf("enter a folder path")
+		return fmt.Errorf("please type the path of your projects folder, for example E:\\projects")
 	}
 	info, err := os.Stat(abs)
 	if err != nil || !info.IsDir() {
-		return fmt.Errorf("folder does not exist: %s", abs)
+		return fmt.Errorf("that folder does not exist: %s — check the path and try again", abs)
 	}
 	lower := strings.ToLower(abs)
 	if runtime.GOOS == "windows" {
 		for _, bad := range []string{`\windows`, `\program files`, `\program files (x86)`, `\programdata`} {
 			if strings.Contains(lower, bad) {
-				return fmt.Errorf("refusing to use a system folder: %s", abs)
+				return fmt.Errorf("that is a Windows system folder, so sync-all will not use it: %s — pick your projects folder instead", abs)
 			}
 		}
 		if len(abs) <= 3 {
-			return fmt.Errorf("pick the projects folder itself, not a drive root")
+			return fmt.Errorf("that is the root of a drive; pick the projects folder itself instead")
 		}
 	} else {
 		for _, bad := range []string{"/", "/usr", "/etc", "/bin", "/sbin", "/var", "/system"} {
 			if lower == bad || strings.HasPrefix(lower, bad+"/") && bad != "/" {
-				return fmt.Errorf("refusing to use a system folder: %s", abs)
+				return fmt.Errorf("that is a system folder, so sync-all will not use it: %s — pick your projects folder instead", abs)
 			}
 		}
 	}
 	probe, err := os.CreateTemp(abs, ".sync-all-write-test-*")
 	if err != nil {
-		return fmt.Errorf("folder is not writable: %s", abs)
+		return fmt.Errorf("sync-all cannot write in that folder: %s — pick a folder you own", abs)
 	}
 	name := probe.Name()
 	probe.Close()

@@ -38,7 +38,7 @@ func FillCredential(ctx context.Context, git *gitx.Runner) (*Credential, error) 
 		Stdin:   []byte("protocol=https\nhost=github.com\n\n"),
 	}, "credential", "fill")
 	if err != nil {
-		return nil, fmt.Errorf("no stored GitHub sign-in found (%s)", err)
+		return nil, fmt.Errorf("no saved GitHub sign-in was found on this computer (%s). Sign in once with git (for example by cloning a private repository), then scan again", err)
 	}
 	cred := &Credential{}
 	for _, line := range strings.Split(out, "\n") {
@@ -55,7 +55,7 @@ func FillCredential(ctx context.Context, git *gitx.Runner) (*Credential, error) 
 	}
 	if len(cred.Password) == 0 {
 		cred.Zero()
-		return nil, fmt.Errorf("stored GitHub sign-in is incomplete")
+		return nil, fmt.Errorf("the saved GitHub sign-in is incomplete. Sign in again with git, then scan again")
 	}
 	return cred, nil
 }
@@ -98,28 +98,28 @@ func (g *GitHub) get(ctx context.Context, path string, v any) error {
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	resp, err := g.HTTP.Do(req)
 	if err != nil {
-		return fmt.Errorf("GitHub API unreachable (network)")
+		return fmt.Errorf("GitHub could not be reached — this looks like a network problem. Check your internet connection, then scan again")
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized:
-		return fmt.Errorf("stored GitHub sign-in was rejected; sign in again with git")
+		return fmt.Errorf("GitHub rejected the saved sign-in (it may have expired). Sign in again with git, then scan again")
 	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
 		if resp.Header.Get("X-RateLimit-Remaining") == "0" {
 			reset := resp.Header.Get("X-RateLimit-Reset")
 			if ts, err := strconv.ParseInt(reset, 10, 64); err == nil {
-				return fmt.Errorf("GitHub API rate limit reached; resets at %s",
+				return fmt.Errorf("GitHub asked sync-all to slow down (rate limit). Nothing is wrong with your account; try again after %s",
 					time.Unix(ts, 0).Format("15:04"))
 			}
-			return fmt.Errorf("GitHub API rate limit reached")
+			return fmt.Errorf("GitHub asked sync-all to slow down (rate limit). Nothing is wrong with your account; wait a few minutes, then scan again")
 		}
-		return fmt.Errorf("GitHub API refused the request (HTTP %d)", resp.StatusCode)
+		return fmt.Errorf("GitHub refused the request (HTTP %d). Your sign-in may not have permission for this; check it on GitHub, then scan again", resp.StatusCode)
 	case resp.StatusCode != http.StatusOK:
-		return fmt.Errorf("GitHub API error (HTTP %d)", resp.StatusCode)
+		return fmt.Errorf("GitHub returned an error (HTTP %d). This is usually temporary; wait a moment, then scan again", resp.StatusCode)
 	}
 	if err := json.Unmarshal(body, v); err != nil {
-		return fmt.Errorf("GitHub API returned an unreadable response")
+		return fmt.Errorf("GitHub sent a response sync-all could not read. Nothing was changed; scan again, and if it keeps happening, check githubstatus.com")
 	}
 	return nil
 }
@@ -133,7 +133,7 @@ func (g *GitHub) Account(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if user.Login == "" {
-		return "", fmt.Errorf("GitHub API did not identify the account")
+		return "", fmt.Errorf("GitHub did not say which account this sign-in belongs to, so sync-all stopped rather than guess. Sign in again with git, then scan again")
 	}
 	return user.Login, nil
 }

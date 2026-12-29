@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -39,6 +40,7 @@ type scanDoneMsg struct {
 }
 type resultMsg struct{ r core.Result }
 type execDoneMsg struct{ results []core.Result }
+type tickMsg struct{}
 
 type Model struct {
 	cfg       *core.Config
@@ -61,6 +63,7 @@ type Model struct {
 	execStop  context.CancelFunc
 	input     string
 	msg       string
+	frame     int
 	width     int
 	height    int
 }
@@ -71,7 +74,15 @@ func New(cfg *core.Config, scanner *core.Scanner, engine *core.Engine) Model {
 		ctx: ctx, cancel: cancel, state: stScanning, width: 100, height: 40}
 }
 
-func (m Model) Init() tea.Cmd { return m.scanCmd() }
+func (m Model) Init() tea.Cmd { return tea.Batch(m.scanCmd(), tickCmd()) }
+
+func tickCmd() tea.Cmd {
+	return tea.Tick(140*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
+}
+
+var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+func (m Model) spinner() string { return spinnerFrames[m.frame%len(spinnerFrames)] }
 
 func (m Model) scanCmd() tea.Cmd {
 	ws := m.cfg.Workspace
@@ -108,15 +119,15 @@ func (m Model) menu() []menuItem {
 	gh := r != nil && r.GitHubOK
 	note := ""
 	if !gh {
-		note = "GitHub identity not verified"
+		note = "Unavailable: your GitHub sign-in could not be verified. See the warning at the top of the report, fix it, then press r to scan again. Nothing was changed."
 	}
 	return []menuItem{
-		{fmt.Sprintf("Sync all        clone %d missing + pull %d ready", clones, readyAll), gh && clones+readyAll > 0, note},
-		{fmt.Sprintf("Clone missing   %d repo(s)", clones), gh && clones > 0, note},
-		{fmt.Sprintf("Pull all        %d ready repo(s)", readyAll), gh && readyAll > 0, note},
-		{"Pull one        pick a single repo", gh, note},
-		{"Change folder   " + m.cfg.Workspace, true, ""},
-		{"Quit", true, ""},
+		{fmt.Sprintf("Sync all        download %d missing + update %d ready", clones, readyAll), gh && clones+readyAll > 0, note},
+		{fmt.Sprintf("Clone missing   download %d repo(s) from GitHub", clones), gh && clones > 0, note},
+		{fmt.Sprintf("Pull all        update %d ready repo(s)", readyAll), gh && readyAll > 0, note},
+		{"Pull one        update a single repo you pick", gh, note},
+		{"Change folder   currently " + m.cfg.Workspace, true, ""},
+		{"Quit            close sync-all", true, ""},
 	}
 }
 
@@ -129,6 +140,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.report, m.scanErr = msg.report, msg.err
 		m.state = stMenu
 		m.scroll = 0
+		return m, nil
+	case tickMsg:
+		m.frame++
+		if m.state == stScanning || m.state == stExecuting {
+			return m, tickCmd()
+		}
 		return m, nil
 	case resultMsg:
 		m.results = append(m.results, msg.r)
@@ -160,7 +177,7 @@ func (m Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if k == "ctrl+c" {
 		if m.state == stExecuting && m.execStop != nil {
 			m.execStop()
-			m.msg = "stopping: no new operations will start…"
+			m.msg = "Stopping safely: nothing new will start, and the running download/update is being stopped. The real state will be rescanned afterwards."
 			return m, nil
 		}
 		m.cancel()
@@ -192,7 +209,7 @@ func (m Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.scroll += 10
 		case "r":
 			m.state = stScanning
-			return m, m.scanCmd()
+			return m, tea.Batch(m.scanCmd(), tickCmd())
 		case "enter":
 			return m.chooseMenu(menu[m.menuIdx])
 		}
@@ -226,7 +243,7 @@ func (m Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					row := m.plan[m.planIdx]
 					row.selected = true
 					m.plan = []planRow{row}
-					m.planTitle = "Pull one — confirm"
+					m.planTitle = "Pull one — check before it runs"
 					m.planIdx = 0
 					m.state = stPlan
 				}
@@ -237,14 +254,14 @@ func (m Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case stExecuting:
 		if k == "esc" && m.execStop != nil {
 			m.execStop()
-			m.msg = "stopping: no new operations will start…"
+			m.msg = "Stopping safely: nothing new will start, and the running download/update is being stopped. The real state will be rescanned afterwards."
 		}
 	case stResults:
 		if k == "enter" || k == "esc" || k == "r" {
 			m.state = stScanning
 			m.results = nil
 			m.msg = ""
-			return m, m.scanCmd()
+			return m, tea.Batch(m.scanCmd(), tickCmd())
 		}
 		if k == "q" {
 			m.cancel()
@@ -265,12 +282,12 @@ func (m Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.cfg.Workspace = strings.TrimSpace(m.input)
 			if err := m.cfg.Save(); err != nil {
-				m.msg = "could not save settings: " + err.Error()
+				m.msg = "Your folder choice could not be saved (" + err.Error() + "). Nothing was changed; check the path and try again."
 				return m, nil
 			}
 			m.msg = ""
 			m.state = stScanning
-			return m, m.scanCmd()
+			return m, tea.Batch(m.scanCmd(), tickCmd())
 		default:
 			if len(msg.Runes) > 0 {
 				m.input += string(msg.Runes)
@@ -283,9 +300,9 @@ func (m Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m Model) chooseMenu(item menuItem) (tea.Model, tea.Cmd) {
 	if !item.enabled {
 		if item.note != "" {
-			m.msg = item.note + " — fix that first, then press r to rescan"
+			m.msg = item.note
 		} else {
-			m.msg = "nothing to do here right now"
+			m.msg = "Nothing to do here right now — there is nothing waiting for this action. Nothing was changed."
 		}
 		return m, nil
 	}
@@ -293,7 +310,7 @@ func (m Model) chooseMenu(item menuItem) (tea.Model, tea.Cmd) {
 	r := m.report
 	switch m.menuIdx {
 	case 0: // Sync all
-		m.planTitle = "Sync all — confirm plan"
+		m.planTitle = "Sync all — check this list before anything happens"
 		m.plan = nil
 		for _, e := range r.NotCloned() {
 			m.plan = append(m.plan, planRow{e, "clone", true, true, ""})
@@ -302,13 +319,13 @@ func (m Model) chooseMenu(item menuItem) (tea.Model, tea.Cmd) {
 			if e.EligibleAll {
 				m.plan = append(m.plan, planRow{e, "pull", true, true, ""})
 			} else {
-				m.plan = append(m.plan, planRow{e, "pull", false, false, "duplicate folder — Pull one only"})
+				m.plan = append(m.plan, planRow{e, "pull", false, false, "same repository in two folders — update it with Pull one instead"})
 			}
 		}
 		m.appendBlocked()
 		m.state, m.planIdx = stPlan, 0
 	case 1: // Clone missing
-		m.planTitle = "Clone missing — confirm plan"
+		m.planTitle = "Clone missing — check this list before anything is downloaded"
 		m.plan = nil
 		for _, e := range r.NotCloned() {
 			m.plan = append(m.plan, planRow{e, "clone", true, true, ""})
@@ -320,19 +337,19 @@ func (m Model) chooseMenu(item menuItem) (tea.Model, tea.Cmd) {
 		}
 		m.state, m.planIdx = stPlan, 0
 	case 2: // Pull all
-		m.planTitle = "Pull all — confirm plan"
+		m.planTitle = "Pull all — check this list before anything happens"
 		m.plan = nil
 		for _, e := range r.Ready() {
 			if e.EligibleAll {
 				m.plan = append(m.plan, planRow{e, "pull", true, true, ""})
 			} else {
-				m.plan = append(m.plan, planRow{e, "pull", false, false, "duplicate folder — Pull one only"})
+				m.plan = append(m.plan, planRow{e, "pull", false, false, "same repository in two folders — update it with Pull one instead"})
 			}
 		}
 		m.appendBlocked()
 		m.state, m.planIdx = stPlan, 0
 	case 3: // Pull one
-		m.planTitle = "Pull one — pick a repo"
+		m.planTitle = "Pull one — pick the single repo to update"
 		m.plan = nil
 		for _, e := range r.Entries {
 			if e.Facts == nil || e.Facts.NonGit {
@@ -342,12 +359,16 @@ func (m Model) chooseMenu(item menuItem) (tea.Model, tea.Cmd) {
 			switch e.Status {
 			case core.StatusReady:
 				row.selectable = true
-				row.note = fmt.Sprintf("%s · behind by %d", e.Facts.Branch, e.Facts.Behind)
+				commits := "commits"
+				if e.Facts.Behind == 1 {
+					commits = "commit"
+				}
+				row.note = fmt.Sprintf("branch %s · %d new %s on GitHub not downloaded yet", e.Facts.Branch, e.Facts.Behind, commits)
 				if e.Duplicate {
-					row.note += " · DUPLICATE folder"
+					row.note += " · same repository also in another folder"
 				}
 			case core.StatusUpToDate:
-				row.note = "up to date"
+				row.note = "already up to date — nothing to download"
 			default:
 				row.note = e.Reason
 			}
@@ -382,7 +403,7 @@ func (m Model) execute() (tea.Model, tea.Cmd) {
 		}
 	}
 	if len(items) == 0 {
-		m.msg = "nothing selected"
+		m.msg = "Nothing is ticked, so nothing will run. Tick at least one item with Space, or press Esc to go back."
 		return m, nil
 	}
 	m.msg = ""
@@ -398,20 +419,29 @@ func (m Model) execute() (tea.Model, tea.Cmd) {
 		doneCh <- results
 	}()
 	m.state = stExecuting
-	return m, m.waitResult()
+	return m, tea.Batch(m.waitResult(), tickCmd())
 }
 
 func (m Model) View() string {
 	switch m.state {
 	case stScanning:
-		return titleStyle.Render("sync-all") + "\n\nScanning " + m.cfg.Workspace +
-			" … (fetching remote state; nothing is changed)\n" +
+		return titleStyle.Render("sync-all") + "\n\n" +
+			m.spinner() + " Checking your projects — please wait…\n\n" +
+			"Projects folder: " + m.cfg.Workspace + "\n\n" +
+			"Right now sync-all is:\n" +
+			"  1. Looking at the project folders on this computer\n" +
+			"  2. Asking GitHub which repositories your account owns\n" +
+			"  3. Checking each project for new commits, unsaved local work and problems\n\n" +
+			"This is only a check: nothing is downloaded, updated or changed\n" +
+			"until you see the report and confirm a plan yourself.\n\n" +
 			dimStyle.Render("q quit")
 	case stChangeFolder:
 		return titleStyle.Render("Change projects folder") + "\n\n" +
-			"Path: " + m.input + "▌\n\n" +
+			"Type the folder that contains your project folders,\n" +
+			"for example E:\\projects — then press Enter to save it and scan again.\n\n" +
+			"Folder: " + m.input + "▌\n\n" +
 			errLine(m.msg) +
-			dimStyle.Render("enter save + rescan · esc back")
+			dimStyle.Render("Enter save + scan again · Esc back without changing")
 	case stPlan, stPullOne:
 		return m.planView()
 	case stExecuting, stResults:
@@ -431,7 +461,9 @@ func errLine(msg string) string {
 func (m Model) menuView() string {
 	var b strings.Builder
 	if m.scanErr != nil {
-		b.WriteString(errStyle.Render("Scan failed: "+m.scanErr.Error()) + "\n\n")
+		b.WriteString(errStyle.Render("The check could not finish, so there is no report. Nothing was changed.") + "\n")
+		b.WriteString("Reason: " + m.scanErr.Error() + "\n")
+		b.WriteString("What to do: fix the reason above if you can, then press r to scan again, or q to quit.\n\n")
 	} else if m.report != nil {
 		lines := strings.Split(strings.TrimRight(core.RenderReport(m.report), "\n"), "\n")
 		menu := m.menu()
@@ -440,7 +472,7 @@ func (m Model) menuView() string {
 		end := min(len(lines), start+avail)
 		b.WriteString(strings.Join(lines[start:end], "\n"))
 		if end < len(lines) {
-			b.WriteString(dimStyle.Render(fmt.Sprintf("\n… %d more lines (PgDn)", len(lines)-end)))
+			b.WriteString(dimStyle.Render(fmt.Sprintf("\n… %d more lines below — press PgDn to see them", len(lines)-end)))
 		}
 		b.WriteString("\n\n")
 	}
@@ -458,14 +490,26 @@ func (m Model) menuView() string {
 	if m.msg != "" {
 		b.WriteString("\n" + errStyle.Render(m.msg))
 	}
-	b.WriteString("\n" + dimStyle.Render("↑/↓ move · enter select · r rescan · PgUp/PgDn report · q quit"))
+	b.WriteString("\n" + dimStyle.Render("↑/↓ choose · Enter open · r scan again · PgUp/PgDn scroll report · q quit"))
 	return b.String()
 }
 
 func (m Model) planView() string {
 	var b strings.Builder
 	b.WriteString(titleStyle.Render(m.planTitle) + "\n")
-	b.WriteString(dimStyle.Render("Nothing runs until you press enter on this plan.") + "\n\n")
+	if m.state == stPullOne {
+		b.WriteString(dimStyle.Render("Only repos that are safe to update can be picked. The rest say why not.") + "\n")
+		b.WriteString(dimStyle.Render("Picking one only shows its confirmation — nothing runs yet.") + "\n\n")
+	} else {
+		selected := 0
+		for _, row := range m.plan {
+			if row.selectable && row.selected {
+				selected++
+			}
+		}
+		b.WriteString(dimStyle.Render(fmt.Sprintf("%d item(s) ticked [x] will run. Unticked [ ] and locked [-] items will not be touched.", selected)) + "\n")
+		b.WriteString(dimStyle.Render("Nothing runs until you press Enter here. Esc goes back and changes nothing.") + "\n\n")
+	}
 	avail := max(5, m.height-8)
 	start := 0
 	if m.planIdx >= avail {
@@ -486,7 +530,7 @@ func (m Model) planView() string {
 				box = "[ ]"
 			}
 		}
-		line := fmt.Sprintf("%s%s %-6s %-24s %s", cursor, box, row.action, row.entry.Name(), row.note)
+		line := fmt.Sprintf("%s%s %-9s %-24s %s", cursor, box, actionLabel(row.action), row.entry.Name(), row.note)
 		if i == m.planIdx {
 			line = selStyle.Render(line)
 		} else if !row.selectable {
@@ -497,9 +541,9 @@ func (m Model) planView() string {
 	if m.msg != "" {
 		b.WriteString("\n" + errStyle.Render(m.msg))
 	}
-	help := "↑/↓ move · space toggle · a select all · enter CONFIRM + run · esc back"
+	help := "↑/↓ choose · Space tick/untick · a tick all · Enter CONFIRM and run ticked items · Esc back, change nothing"
 	if m.state == stPullOne {
-		help = "↑/↓ move · enter pick · esc back"
+		help = "↑/↓ choose · Enter pick this repo · Esc back, change nothing"
 	}
 	b.WriteString("\n" + dimStyle.Render(help))
 	return b.String()
@@ -508,9 +552,9 @@ func (m Model) planView() string {
 func (m Model) resultsView() string {
 	var b strings.Builder
 	if m.state == stExecuting {
-		b.WriteString(titleStyle.Render("Working…") + "\n\n")
+		b.WriteString(titleStyle.Render(m.spinner()+" Working — please wait…") + "\n\n")
 	} else {
-		b.WriteString(titleStyle.Render("Done") + "\n\n")
+		b.WriteString(titleStyle.Render("Finished — here is what happened") + "\n\n")
 	}
 	ok, failed := 0, 0
 	for _, r := range m.results {
@@ -521,19 +565,30 @@ func (m Model) resultsView() string {
 			mark = "✗"
 			failed++
 		}
-		fmt.Fprintf(&b, "%s %-6s %-24s %s\n", mark, r.Action, r.Name, r.Detail)
+		fmt.Fprintf(&b, "%s %-9s %-24s %s\n", mark, actionLabel(r.Action), r.Name, r.Detail)
 	}
 	if m.state == stExecuting {
-		fmt.Fprintf(&b, "\n%d remaining…\n", m.remaining)
-		b.WriteString(dimStyle.Render("esc stop (no new operations; running git is terminated, state rescanned after)"))
+		fmt.Fprintf(&b, "\n%d item(s) still to finish…\n", m.remaining)
+		b.WriteString(dimStyle.Render("Esc stop safely: nothing new starts, the running item is stopped, then the real state is rescanned"))
 	} else {
-		fmt.Fprintf(&b, "\n%d ok · %d failed/cancelled\n", ok, failed)
-		b.WriteString(dimStyle.Render("enter rescan · q quit"))
+		fmt.Fprintf(&b, "\n%d succeeded · %d did not finish (see the reason on each line above)\n", ok, failed)
+		b.WriteString(dimStyle.Render("Enter scan again to see the fresh state · q quit"))
 	}
 	if m.msg != "" {
 		b.WriteString("\n" + errStyle.Render(m.msg))
 	}
 	return b.String()
+}
+
+// actionLabel shows plan/result actions in plain words.
+func actionLabel(action string) string {
+	switch action {
+	case "clone":
+		return "download"
+	case "pull":
+		return "update"
+	}
+	return action
 }
 
 func min(a, b int) int {
