@@ -19,7 +19,7 @@ import (
 	"github.com/erffanhub-00/sync-all/internal/tui"
 )
 
-const version = "1.1.0"
+const version = "1.1.1"
 
 func main() {
 	folder := flag.String("folder", "", "your projects folder (remembered for next runs)")
